@@ -5,6 +5,7 @@ const path = require("path");
 
 let defaultKv = null;
 try {
+  // Pastikan ENV: KV_REST_API_URL + KV_REST_API_TOKEN (bukan READ_ONLY)
   const kvModule = require("@vercel/kv");
   defaultKv = kvModule.kv || kvModule.default || null;
   if (!defaultKv) {
@@ -132,7 +133,7 @@ async function setKv(kvClient, key, value) {
 }
 
 async function delKv(kvClient, key) {
-  if (!kvClient || !kvClient.del) return;
+  if (!kvClient || typeof kvClient.del !== "function") return;
   try {
     await kvClient.del(key);
   } catch (err) {
@@ -407,6 +408,8 @@ async function deleteDiscordUserData(opts) {
   const nowIsoStr = nowIso();
   const tokensSet = new Set();
 
+  // ------- Legacy redeemed / deleted / exec / discord-users (store global) -----
+
   let redeemedKeys = await loadStore({
     kvClient,
     kvKey:   KV_REDEEMED_KEYS_KEY,
@@ -485,62 +488,66 @@ async function deleteDiscordUserData(opts) {
     removedProfile = true;
   }
 
+  // ------- Free / Paid key di KV (hard delete token + index) ---------
+
   let removedFreeKeys = 0;
   let removedPaidKeys = 0;
 
   if (kvClient) {
+    // Free keys
     try {
       const freeIdxKey = FREE_USER_INDEX_PREFIX + discordId;
       const freeTokens = await getKv(kvClient, freeIdxKey);
+
       if (Array.isArray(freeTokens) && freeTokens.length > 0) {
         for (const rawToken of freeTokens) {
           const token = String(rawToken || "").trim();
           if (!token) continue;
+
           tokensSet.add(token);
 
           const recKey = FREE_TOKEN_PREFIX + token;
-          const rec    = await getKv(kvClient, recKey);
-          if (rec) {
-            rec.deleted            = true;
-            rec.valid              = false;
-            rec.deletedAt          = nowIsoStr;
-            rec.deletedByDiscordId = discordId;
-            await setKv(kvClient, recKey, rec);
-            removedFreeKeys++;
-          }
+
+          // HAPUS record token dari KV (bukan cuma flag deleted)
+          await delKv(kvClient, recKey);
+          removedFreeKeys++;
         }
-        await setKv(kvClient, freeIdxKey, []);
       }
+
+      // Hapus index user -> tokens juga
+      await delKv(kvClient, freeIdxKey);
     } catch (err) {
       logger.error("[serverv3] error bulk delete free keys:", err);
     }
 
+    // Paid keys
     try {
       const paidIdxKey = PAID_USER_INDEX_PREFIX + discordId;
       const paidTokens = await getKv(kvClient, paidIdxKey);
+
       if (Array.isArray(paidTokens) && paidTokens.length > 0) {
         for (const rawToken of paidTokens) {
           const token = String(rawToken || "").trim();
           if (!token) continue;
+
           tokensSet.add(token);
 
           const recKey = PAID_TOKEN_PREFIX + token;
-          const rec    = await getKv(kvClient, recKey);
-          if (rec) {
-            rec.deleted            = true;
-            rec.valid              = false;
-            rec.deletedAt          = nowIsoStr;
-            rec.deletedByDiscordId = discordId;
-            await setKv(kvClient, recKey, rec);
-            removedPaidKeys++;
-          }
+
+          // HAPUS record token dari KV (bukan cuma flag deleted)
+          await delKv(kvClient, recKey);
+          removedPaidKeys++;
         }
-        await setKv(kvClient, paidIdxKey, []);
       }
+
+      // Hapus index user -> tokens juga
+      await delKv(kvClient, paidIdxKey);
     } catch (err) {
       logger.error("[serverv3] error bulk delete paid keys:", err);
     }
   }
+
+  // ------- Exec index (exhub:exec-users:index + exhub:exec-user:*) ---------
 
   if (kvClient) {
     try {
@@ -578,6 +585,8 @@ async function deleteDiscordUserData(opts) {
     }
   }
 
+  // ------- Discord profile KV (per user profile + index array global) -------
+
   if (kvClient) {
     try {
       const profileKey      = DISCORD_USER_PROFILE_PREFIX + discordId;
@@ -598,6 +607,8 @@ async function deleteDiscordUserData(opts) {
       logger.error("[serverv3] error cleanup discord user index/profile:", err);
     }
   }
+
+  // ------- Persist store global (redeemed/deleted/exec/discord-users) -------
 
   await saveStore({
     kvClient,
@@ -631,14 +642,16 @@ async function deleteDiscordUserData(opts) {
     keysToDeleteLegacy.length + removedFreeKeys + removedPaidKeys;
 
   logger.log(
-    `[serverv3] Discord ID ${discordId} → removed keys=${removedKeysTotal} (legacy=${keysToDeleteLegacy.length}, free=${removedFreeKeys}, paid=${removedPaidKeys}), execEntries=${removedExecEntries}, profileRemoved=${removedProfile}`
+    `[serverv3] Discord ID ${discordId} → removed keys=${removedKeysTotal} (legacy=${keysToDeleteLegacy.length}, freeTokenKeysDeleted=${removedFreeKeys}, paidTokenKeysDeleted=${removedPaidKeys}), execEntries=${removedExecEntries}, profileRemoved=${removedProfile}`
   );
 
   return {
     discordId,
     removedKeys:        removedKeysTotal,
     removedExecEntries,
-    removedProfile
+    removedProfile,
+    removedFreeKeys,
+    removedPaidKeys
   };
 }
 
