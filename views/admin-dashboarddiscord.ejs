@@ -64,9 +64,9 @@
               Bulk delete selesai untuk <strong><%= bulkDelete %></strong> Discord user(s).
             </div>
             <div class="table-sub-text">
-              Keys dihapus: <strong><%= typeof bulkDeleteKeys !== 'undefined' ? bulkDeleteKeys : '?' %></strong>,
-              Exec entries: <strong><%= typeof bulkDeleteExec !== 'undefined' ? bulkDeleteExec : '?' %></strong>,
-              Profil dihapus: <strong><%= typeof bulkDeleteProfiles !== 'undefined' ? bulkDeleteProfiles : '?' %></strong>.
+              Keys dihapus / di-flag deleted: <strong><%= typeof bulkDeleteKeys !== 'undefined' ? bulkDeleteKeys : '?' %></strong>,
+              Exec entries dibersihkan: <strong><%= typeof bulkDeleteExec !== 'undefined' ? bulkDeleteExec : '?' %></strong>,
+              Profil Discord (KV + index) dihapus: <strong><%= typeof bulkDeleteProfiles !== 'undefined' ? bulkDeleteProfiles : '?' %></strong>.
             </div>
           </div>
         <% } %>
@@ -99,7 +99,7 @@
               <%= typeof totalPaidKeysCount !== 'undefined' ? totalPaidKeysCount : 0 %>
             </div>
             <div class="key-admin-metric-sub">
-              Key berbayar (Month / Lifetime / plan lain).
+              Key berbayar (Month / 3 Month / 6 Month / Lifetime).
             </div>
           </div>
 
@@ -136,7 +136,7 @@
 
         <%
           // ======================
-          // PAGINATION & PAGE SIZE (sinkron dengan serverv2.js)
+          // PAGINATION & PAGE SIZE (sinkron dengan serverv3.js)
           // ======================
           var pageSizeOptionsLocal =
             (typeof pageSizeOptions !== 'undefined' && pageSizeOptions && pageSizeOptions.length)
@@ -361,7 +361,7 @@
                 <code>/getfreekey?ads=linkvertise</code>, serta durasi default
                 <strong>Free Key</strong> (jam) dan
                 <strong>Paid Key</strong> (Month / 3 Month / 6 Month / Lifetime, dalam hari).
-                Nilai ini dibaca oleh <code>serverv2.js</code> untuk render UI dan
+                Nilai ini dibaca oleh <code>serverv3.js</code> untuk render UI dan
                 logika <em>expiresAfter</em> / renew.
               </p>
             </div>
@@ -586,7 +586,7 @@
               method="POST"
               class="discord-bulk-form"
               autocomplete="off"
-              onsubmit="return confirm('Hapus SEMUA data (keys, profil Discord, HWID, IP, exec) untuk user yang dicentang? TINDAKAN TIDAK DAPAT DIBATALKAN. Lanjutkan?');"
+              onsubmit="return confirm('Hapus SEMUA data (keys, profil Discord, HWID, IP, exec, profile KV exhub:discord:userprofile) untuk user yang dicentang? TINDAKAN TIDAK DAPAT DIBATALKAN. Lanjutkan?');"
             >
               <div
                 class="discord-bulk-actions"
@@ -594,9 +594,9 @@
               >
                 <div class="table-sub-text">
                   Centang user yang ingin dihapus permanen. Semua key user tersebut akan
-                  dipindah ke <code>deleted-keys</code>, profil Discord dihapus dari store,
-                  dan data eksekusi terkait key (HWID, IP, totalExec, map history) akan
-                  dibersihkan dari <code>exec-users</code>.
+                  masuk ke <code>deleted-keys</code> (legacy log), free/paid key index KV
+                  akan kosong, profil Discord KV <code>exhub:discord:userprofile:&lt;id&gt;</code>
+                  dan entry eksekusi terkait di <code>exec-users</code> akan dibersihkan.
                 </div>
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                   <span
@@ -1792,7 +1792,6 @@
 
         checkboxes.forEach(function (cb) {
           cb.addEventListener('change', function () {
-            // sinkronisasi state select all
             if (selectAll) {
               var allChecked = true;
               var anyChecked = false;
