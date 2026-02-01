@@ -5,13 +5,21 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const express = require('express');
-const bodyParser = require('body-parser');
+// body-parser dihapus, pakai express.urlencoded bawaan
 const cookieSession = require('cookie-session');
 const multer = require('multer');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 const PROCESS_START_TIME = Date.now();
+const NODE_ENV = process.env.NODE_ENV || 'development';
+
+// Base URL dinamis untuk loader (Vercel / lokal)
+const PUBLIC_BASE_URL =
+  process.env.PUBLIC_BASE_URL ||
+  (process.env.VERCEL_URL
+    ? `https://${process.env.VERCEL_URL}`
+    : `http://localhost:${PORT}`);
 
 // ======================================================
 // Integrasi serverv3 (Discord bulk delete)
@@ -1321,8 +1329,11 @@ app.set('view engine', 'ejs');
 app.set('views', path.join(__dirname, 'views'));
 app.use(express.static(path.join(__dirname, 'public')));
 
-// body parser
-app.use(bodyParser.urlencoded({ extended: true }));
+// IP real dari proxy (Vercel/Railway)
+app.set('trust proxy', 1);
+
+// body parser (pakai bawaan express)
+app.use(express.urlencoded({ extended: true }));
 app.use(express.json());
 
 // session
@@ -1383,7 +1394,7 @@ app.get('/api/script/:id', async (req, res) => {
   const scripts = await loadScripts();
   const script = scripts.find((s) => s.id === scriptId);
 
-  const loaderSnippet = `loadstring(game:HttpGet("https://exc-webs.vercel.app/api/script/${scriptId}", true))()`;
+  const loaderSnippet = `loadstring(game:HttpGet("${PUBLIC_BASE_URL}/api/script/${scriptId}", true))()`;
 
   if (!script) {
     return res.status(404).render('api-404', {
@@ -3223,7 +3234,7 @@ app.use(async (req, res) => {
 
 if (require.main === module) {
   app.listen(PORT, () => {
-    console.log(`ExHub site running on http://localhost:${PORT}`);
+    console.log(`ExHub site running on ${PUBLIC_BASE_URL}`);
   });
 }
 
