@@ -29,16 +29,23 @@
             </div>
 
             <p class="key-admin-subtitle admin-key-subtitle">
-              Halaman ini menampilkan semua data
+              Halaman ini menampilkan data
               <code>exhub:discord:userprofile:&lt;discordId&gt;</code>
-              yang di-scan langsung dari Upstash oleh
-              <code>scanAllProfiles()</code> di <code>serverv3.js</code>.
-              Gunakan filter dan bulk action untuk membersihkan profile lama,
-              orphan (tidak ada di index), atau profile yang tidak terpakai.
-              Server akan memanggil
-              <code>deleteProfilesByKeys()</code> di <code>serverv3.js</code>
-              dan mengupdate index
-              <code>exhub:discord:userindex</code>.
+              yang dibaca langsung dari Upstash oleh helper di
+              <code>server.js</code>
+              (<code>loadDiscordProfilesForCleanup()</code>).
+              Gunakan filter pencarian dan bulk action di bawah untuk
+              membersihkan profile Discord yang tidak terpakai.
+            </p>
+            <p class="key-admin-subtitle admin-key-subtitle">
+              Saat Anda menekan
+              <strong>Delete Selected Profiles</strong>,
+              server akan memanggil route
+              <code>POST /admin/cleanup/delete</code> di
+              <code>server.js</code>,
+              menghapus key-key tersebut dari Upstash dan mengupdate index
+              <code>exhub:discord:userindex</code>
+              dengan <code>SREM</code>.
             </p>
           </div>
 
@@ -91,7 +98,7 @@
               <%= typeof filteredCount !== 'undefined' ? filteredCount : 0 %>
             </div>
             <div class="key-admin-metric-sub">
-              Hasil sesudah filter di bawah (query dan flags).
+              Hasil setelah menerapkan query pencarian di bawah.
             </div>
           </div>
 
@@ -101,7 +108,7 @@
               <%= typeof indexCount !== 'undefined' ? indexCount : 0 %>
             </div>
             <div class="key-admin-metric-sub">
-              Panjang array <code>exhub:discord:userindex</code>.
+              Panjang set <code>exhub:discord:userindex</code>.
             </div>
           </div>
 
@@ -111,7 +118,8 @@
               <%= typeof orphanCount !== 'undefined' ? orphanCount : 0 %>
             </div>
             <div class="key-admin-metric-sub">
-              Profile dengan <code>inIndex === false</code>.
+              Profile dengan <code>inIndex === false</code>
+              (jika server mengisi flag ini).
             </div>
           </div>
 
@@ -147,14 +155,20 @@
             />
           </div>
 
+          <!--
+            Filter tambahan (onlyOrphan / onlyNoEmail / onlyNoGuilds)
+            disiapkan agar tetap kompatibel bila serverv3/server.js
+            nanti menambahkan logika filter.
+            Untuk saat ini, server.js hanya memakai parameter `q`.
+          -->
           <div class="key-admin-filters-group">
-            <span>Filter</span>
+            <span>Filter (optional)</span>
             <label class="key-checkbox-inline">
               <input
                 type="checkbox"
                 name="onlyOrphan"
                 value="1"
-                <%= onlyOrphan ? 'checked' : '' %>
+                <%= typeof onlyOrphan !== 'undefined' && onlyOrphan ? 'checked' : '' %>
               />
               <span>Only orphan (not in index)</span>
             </label>
@@ -163,7 +177,7 @@
                 type="checkbox"
                 name="onlyNoEmail"
                 value="1"
-                <%= onlyNoEmail ? 'checked' : '' %>
+                <%= typeof onlyNoEmail !== 'undefined' && onlyNoEmail ? 'checked' : '' %>
               />
               <span>Only profiles without email</span>
             </label>
@@ -172,7 +186,7 @@
                 type="checkbox"
                 name="onlyNoGuilds"
                 value="1"
-                <%= onlyNoGuilds ? 'checked' : '' %>
+                <%= typeof onlyNoGuilds !== 'undefined' && onlyNoGuilds ? 'checked' : '' %>
               />
               <span>Only profiles with 0 guilds</span>
             </label>
@@ -197,13 +211,19 @@
             <div class="card-header-main">
               <h2 class="section-title small">Discord Profiles (Upstash)</h2>
               <p class="card-description">
-                Daftar semua profile yang disimpan di Upstash.
+                Daftar profile Discord yang tersimpan di Upstash dengan prefix
+                <code>exhub:discord:userprofile:&lt;id&gt;</code>.
                 Centang baris yang ingin dihapus lalu klik
                 <strong>Delete Selected Profiles</strong>.
-                Server akan memanggil
-                <code>deleteProfilesByKeys()</code> di <code>serverv3.js</code>
-                untuk menghapus key yang dipilih dan membersihkan index
-                <code>exhub:discord:userindex</code>.
+              </p>
+              <p class="card-description">
+                Saat menghapus, server memproses request di
+                <code>POST /admin/cleanup/delete</code> dan:
+                menghapus key-key tersebut dari Upstash KV
+                (<code>kvDel</code>)
+                lalu membersihkan index
+                <code>exhub:discord:userindex</code>
+                dengan <code>SREM</code>.
               </p>
               <p class="card-description">
                 Showing
@@ -238,9 +258,10 @@
                   Centang profile yang ingin dihapus permanen.
                   Hanya key
                   <code>exhub:discord:userprofile:&lt;id&gt;</code>
-                  yang akan dihapus. Index
-                  <code>exhub:discord:userindex</code> akan diupdate
-                  agar tidak lagi berisi Discord ID tersebut.
+                  yang akan dihapus.
+                  Index
+                  <code>exhub:discord:userindex</code> juga akan di-update
+                  agar Discord ID tersebut tidak muncul lagi.
                 </div>
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                   <span
