@@ -180,6 +180,10 @@ const KV_RAW_BODY_PREFIX = 'exhub:raw-body:';
 const KV_SITE_CONFIG_KEY = 'exhub:site-config';
 const KV_WEB_KEYS_KEY = 'exhub:web-keys';
 
+// Discord profile cleanup
+const KV_DISCORD_PROFILE_PREFIX = 'exhub:discord:userprofile:';
+const KV_DISCORD_USERINDEX_KEY = 'exhub:discord:userindex';
+
 // generatekey (lama, hanya untuk admin key manager)
 const MAX_KEYS_PER_IP = parseInt(process.env.MAX_KEYS_PER_IP || '10', 10);
 const DEFAULT_KEY_HOURS = parseInt(process.env.DEFAULT_KEY_HOURS || '24', 10);
@@ -1322,6 +1326,148 @@ async function buildWebKeysAdminData() {
 }
 
 // ======================================================
+// Discord Profile Cleanup helpers (Upstash)
+// ======================================================
+
+async function loadDiscordProfilesForCleanup({ query }) {
+  const q = (query || '').trim();
+  const qLower = q.toLowerCase();
+
+  if (!hasKV) {
+    console.warn(
+      '[cleanup] Upstash KV not configured, returning empty Discord profiles.'
+    );
+    return {
+      profiles: [],
+      totalProfiles: 0,
+      filteredCount: 0,
+      indexCount: 0,
+      orphanCount: 0
+    };
+  }
+
+  let indexIds = [];
+  try {
+    const rawIndex = await kvSMembers(KV_DISCORD_USERINDEX_KEY);
+    if (Array.isArray(rawIndex)) {
+      indexIds = rawIndex
+        .map((id) => (id != null ? String(id).trim() : ''))
+        .filter((id) => id !== '');
+    }
+  } catch (err) {
+    console.error(
+      '[cleanup] Failed to read exhub:discord:userindex from KV:',
+      err
+    );
+  }
+
+  const indexCount = indexIds.length;
+
+  const profiles = [];
+
+  for (const discordId of indexIds) {
+    const key = KV_DISCORD_PROFILE_PREFIX + discordId;
+    try {
+      const raw = await kvGet(key);
+      if (!raw) continue;
+
+      let obj = raw;
+      if (typeof raw === 'string') {
+        try {
+          obj = JSON.parse(raw);
+        } catch (err) {
+          // kalau bukan JSON, simpan minimal
+          obj = { raw };
+        }
+      }
+
+      const p = obj && typeof obj === 'object' ? obj : {};
+
+      const safeDiscordId =
+        p.discordId != null
+          ? String(p.discordId)
+          : p.id != null
+          ? String(p.id)
+          : discordId;
+
+      const globalName =
+        p.globalName ||
+        p.global_name ||
+        p.displayName ||
+        p.global_name_normalized ||
+        null;
+
+      const username =
+        p.username ||
+        p.userName ||
+        p.name ||
+        p.discordUsername ||
+        null;
+
+      const email = p.email || p.mail || null;
+
+      let guildCount = null;
+      if (typeof p.guildCount === 'number') {
+        guildCount = p.guildCount;
+      } else if (Array.isArray(p.guilds)) {
+        guildCount = p.guilds.length;
+      }
+
+      const lastLoginAtIso =
+        p.lastLoginAtIso ||
+        p.lastLoginAt ||
+        p.lastSeenAt ||
+        p.lastSyncAt ||
+        null;
+
+      const normalized = {
+        discordId: safeDiscordId,
+        globalName: globalName || null,
+        username: username || null,
+        email: email || null,
+        guildCount: guildCount != null ? guildCount : null,
+        lastLoginAtIso: lastLoginAtIso || null,
+        inIndex: true,
+        key
+      };
+
+      // filter text
+      let match = true;
+      if (qLower) {
+        const haystack =
+          [
+            normalized.discordId || '',
+            normalized.username || '',
+            normalized.globalName || '',
+            normalized.email || ''
+          ]
+            .join(' ')
+            .toLowerCase() || '';
+        match = haystack.includes(qLower);
+      }
+
+      if (match) {
+        profiles.push(normalized);
+      }
+    } catch (err) {
+      console.error('[cleanup] Failed to load/parse profile for key', key, err);
+    }
+  }
+
+  const totalProfiles = indexCount; // yang kita scan berbasis index
+  const filteredCount = profiles.length;
+  const orphanCount = 0; // tanpa SCAN prefix, kita tidak bisa hitung orphan dengan akurat
+
+  return {
+    profiles,
+    totalProfiles,
+    filteredCount,
+    indexCount,
+    orphanCount
+  };
+}
+
+// ======================================================
 // Express setup
 // ======================================================
 
@@ -2341,6 +2487,142 @@ app.post('/admin/exec-users/delete', requireAdmin, async (req, res) => {
     console.error('Failed to delete exec user entry:', err);
     const back = req.get('Referrer') || '/admin';
     return res.redirect(back);
+  }
+});
+
+// ======================================================
+// Admin: Discord Profile Cleanup (/admin/cleanup)
+// ======================================================
+
+app.get('/admin/cleanup', requireAdmin, async (req, res) => {
+  try {
+    const q = (req.query.q || '').trim();
+
+    const msg = (req.query.msg || '').trim() || null;
+
+    let deletedCount = null;
+    if (req.query.deletedCount != null) {
+      const n = parseInt(String(req.query.deletedCount), 10);
+      deletedCount = Number.isNaN(n) ? null : n;
+    }
+
+    let indexUpdated = null;
+    if (req.query.indexUpdated != null) {
+      const n = parseInt(String(req.query.indexUpdated), 10);
+      indexUpdated = Number.isNaN(n) ? null : n;
+    }
+
+    const cleanupData = await loadDiscordProfilesForCleanup({ query: q });
+
+    return res.render('cleanupuser', {
+      title: 'Admin – Cleanup Discord Profiles',
+      isAdmin: true,
+      msg,
+      deletedCount,
+      indexUpdated,
+      q,
+      totalProfiles: cleanupData.totalProfiles,
+      filteredCount: cleanupData.filteredCount,
+      indexCount: cleanupData.indexCount,
+      orphanCount: cleanupData.orphanCount,
+      profiles: cleanupData.profiles
+    });
+  } catch (err) {
+    console.error('Error rendering /admin/cleanup:', err);
+    return res.render('cleanupuser', {
+      title: 'Admin – Cleanup Discord Profiles',
+      isAdmin: true,
+      msg: 'Terjadi kesalahan saat memuat data profile.',
+      deletedCount: null,
+      indexUpdated: null,
+      q: (req.query.q || '').trim(),
+      totalProfiles: 0,
+      filteredCount: 0,
+      indexCount: 0,
+      orphanCount: 0,
+      profiles: []
+    });
+  }
+});
+
+app.post('/admin/cleanup/delete', requireAdmin, async (req, res) => {
+  try {
+    let selectedKeys = req.body.selectedKeys;
+    const backBase = '/admin/cleanup';
+
+    if (!selectedKeys) {
+      const msg = 'Tidak ada profile yang dipilih.';
+      return res.redirect(`${backBase}?msg=${encodeURIComponent(msg)}`);
+    }
+
+    if (!Array.isArray(selectedKeys)) {
+      selectedKeys = [selectedKeys];
+    }
+
+    const uniqueKeys = Array.from(
+      new Set(
+        selectedKeys
+          .map((k) => String(k || '').trim())
+          .filter((k) => k !== '')
+      )
+    );
+
+    if (!uniqueKeys.length) {
+      const msg = 'Tidak ada profile valid yang dipilih.';
+      return res.redirect(`${backBase}?msg=${encodeURIComponent(msg)}`);
+    }
+
+    let deletedCount = 0;
+    let indexUpdated = 0;
+
+    if (!hasKV) {
+      const msg =
+        'Upstash KV tidak dikonfigurasi. Tidak dapat menghapus profile.';
+      return res.redirect(`${backBase}?msg=${encodeURIComponent(msg)}`);
+    }
+
+    for (const key of uniqueKeys) {
+      try {
+        await kvDel(key);
+        deletedCount++;
+
+        if (key.startsWith(KV_DISCORD_PROFILE_PREFIX)) {
+          const discordId = key.slice(KV_DISCORD_PROFILE_PREFIX.length);
+          if (discordId) {
+            try {
+              const r = await kvSRem(KV_DISCORD_USERINDEX_KEY, discordId);
+              if (typeof r === 'number' && r > 0) {
+                indexUpdated += r;
+              }
+            } catch (err) {
+              console.error(
+                '[cleanup] Failed to SREM from userindex for discordId',
+                discordId,
+                err
+              );
+            }
+          }
+        }
+      } catch (err) {
+        console.error('[cleanup] Failed to delete profile key', key, err);
+      }
+    }
+
+    const msg =
+      deletedCount > 0
+        ? `Berhasil menghapus ${deletedCount} profile dari Upstash.`
+        : 'Tidak ada profile yang terhapus.';
+
+    const redirectUrl =
+      `${backBase}?msg=${encodeURIComponent(msg)}` +
+      `&deletedCount=${encodeURIComponent(deletedCount)}` +
+      `&indexUpdated=${encodeURIComponent(indexUpdated)}`;
+
+    return res.redirect(redirectUrl);
+  } catch (err) {
+    console.error('Error in /admin/cleanup/delete:', err);
+    const msg = 'Terjadi kesalahan saat menghapus profile.';
+    return res.redirect(`/admin/cleanup?msg=${encodeURIComponent(msg)}`);
   }
 });
 
