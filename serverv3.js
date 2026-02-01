@@ -1,7 +1,9 @@
 "use strict";
-
 const fs   = require("fs");
 const path = require("path");
+
+// cleanup profiles (scan + delete per key)
+const cleanupProfiles = require("./scripts/cleanup-profiles");
 
 let defaultKv = null;
 try {
@@ -1171,6 +1173,109 @@ function registerDiscordBulkDeleteRoutes(app, options = {}) {
       return res
         .status(500)
         .send("Error while bulk deleting Discord users. Check server logs.");
+    }
+  });
+
+  // ========================================================================
+  // ADMIN CLEANUP PROFILES (scan semua profile, hapus per key)
+  // ========================================================================
+
+  // GET: halaman cleanup
+  app.get("/admin/cleanup", requireAdmin, async (req, res) => {
+    try {
+      const qRaw = String(req.query.q || "").trim();
+      const q    = qRaw.toLowerCase();
+
+      const deletedCount = req.query.deleted || null;
+      const indexUpdated = req.query.indexUpdated || null;
+      const msg          = req.query.msg || null;
+
+      const scanResult = await cleanupProfiles.scanAllProfiles({
+        logger
+      });
+
+      let profiles       = scanResult.profiles || [];
+      const indexCount   = scanResult.indexCount || 0;
+      const totalProfiles = profiles.length;
+
+      if (q) {
+        profiles = profiles.filter((p) => {
+          const discordId = (p.discordId || "").toLowerCase();
+          const username  = (p.username  || "").toLowerCase();
+          const globalNm  = (p.globalName || "").toLowerCase();
+          const email     = (p.email || "").toLowerCase();
+          return (
+            discordId.includes(q) ||
+            username.includes(q) ||
+            globalNm.includes(q) ||
+            email.includes(q)
+          );
+        });
+      }
+
+      const filteredCount = profiles.length;
+      const orphanCount   = profiles.filter((p) => p.inIndex === false).length;
+
+      return res.render("cleanupuser", {
+        title: "Admin – Cleanup Discord Profiles",
+        isAdmin: typeof req.isAdmin !== "undefined" ? req.isAdmin : true,
+
+        q: qRaw,
+        msg,
+        deletedCount,
+        indexUpdated,
+
+        profiles,
+        totalProfiles,
+        filteredCount,
+        indexCount,
+        orphanCount
+      });
+    } catch (err) {
+      logger.error("[serverv3] GET /admin/cleanup error:", err);
+      return res
+        .status(500)
+        .send("Error saat memuat halaman cleanup. Cek server logs.");
+    }
+  });
+
+  // POST: hapus profile sesuai key yang dicentang
+  app.post("/admin/cleanup/delete", requireAdmin, async (req, res) => {
+    try {
+      let keys =
+        req.body.selectedKeys ||
+        req.body["selectedKeys[]"] ||
+        req.body.keys ||
+        req.body["keys[]"] ||
+        [];
+
+      if (!Array.isArray(keys)) {
+        keys = [keys];
+      }
+
+      keys = keys
+        .map((k) => String(k || "").trim())
+        .filter((k) => !!k);
+
+      if (!keys.length) {
+        return res.redirect("/admin/cleanup?deleted=0&msg=NoKeySelected");
+      }
+
+      const result = await cleanupProfiles.deleteProfilesByKeys({
+        keys,
+        logger
+      });
+
+      const params = new URLSearchParams();
+      params.set("deleted",      String(result.deleted || 0));
+      params.set("indexUpdated", String(result.indexUpdated || 0));
+
+      return res.redirect("/admin/cleanup?" + params.toString());
+    } catch (err) {
+      logger.error("[serverv3] POST /admin/cleanup/delete error:", err);
+      return res
+        .status(500)
+        .send("Error saat menghapus profile. Cek server logs.");
     }
   });
 
