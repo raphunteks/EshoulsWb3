@@ -4,13 +4,18 @@ const fs   = require("fs");
 const path = require("path");
 const { Redis } = require("@upstash/redis"); // untuk SCAN profile
 
+// ============================================================================
+// KV client utama (defaultKv) via @vercel/kv
+// ============================================================================
+
 let defaultKv = null;
 try {
-  // Pastikan ENV: KV_REST_API_URL + KV_REST_API_TOKEN (bukan READ_ONLY)
   const kvModule = require("@vercel/kv");
   defaultKv = kvModule.kv || kvModule.default || null;
   if (!defaultKv) {
-    console.warn("[serverv3] @vercel/kv ditemukan tapi tidak ada properti kv/default");
+    console.warn(
+      "[serverv3] @vercel/kv ditemukan tapi tidak ada properti kv/default"
+    );
   }
 } catch (err) {
   console.warn(
@@ -25,6 +30,10 @@ const SUMMARY_BASE_URL = (
   process.env.SUMMARY_BASE_URL || "https://exc-webs.vercel.app/summary"
 ).replace(/\/+$/, "");
 
+// ============================================================================
+// File store lokal
+// ============================================================================
+
 const DATA_DIR = path.join(__dirname, "data");
 
 const FILE_REDEEMED_KEYS  = path.join(DATA_DIR, "redeemed-keys.json");
@@ -32,6 +41,10 @@ const FILE_DELETED_KEYS   = path.join(DATA_DIR, "deleted-keys.json");
 const FILE_EXEC_USERS     = path.join(DATA_DIR, "exec-users.json");
 const FILE_DISCORD_USERS  = path.join(DATA_DIR, "discord-users.json");
 const FILE_GIVEAWAYS      = path.join(DATA_DIR, "giveaways.json");
+
+// ============================================================================
+// Key & prefix KV
+// ============================================================================
 
 const KV_REDEEMED_KEYS_KEY = "exhub:redeemed-keys";
 const KV_DELETED_KEYS_KEY  = "exhub:deleted-keys";
@@ -57,7 +70,7 @@ const LEGACY_GLOBAL_KEY_CONFIG_KV_KEY = "exhub:global-key-config";
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 // ============================================================================
-// Helper umum
+// Helper umum (file + KV)
 // ============================================================================
 
 function nowIso() {
@@ -193,12 +206,10 @@ function getRedisClient() {
   return redisClient;
 }
 
-/**
- * Scan semua profile exhub:discord:userprofile:<discordId>
- * Output:
- *   - profiles[]: { key, discordId, username, globalName, email, guildCount, lastLoginAt, lastLoginAtIso, inIndex, raw }
- *   - indexCount: panjang array exhub:discord:userindex
- */
+// ============================================================================
+// CLEANUP PROFILES: scanAllProfiles + deleteProfilesByKeys
+// ============================================================================
+
 async function scanAllProfiles(opts = {}) {
   const redis  = getRedisClient();
   const logger = opts.logger || console;
@@ -268,7 +279,7 @@ async function scanAllProfiles(opts = {}) {
         const email      = parsed.email || null;
         const guildCount =
           typeof parsed.guildCount === "number" ? parsed.guildCount : null;
-        const lastLoginAt = parsed.lastLoginAt || null;
+        const lastLoginAt    = parsed.lastLoginAt || null;
         const lastLoginAtIso =
           lastLoginAt != null ? new Date(lastLoginAt).toISOString() : null;
 
@@ -291,7 +302,6 @@ async function scanAllProfiles(opts = {}) {
     }
   } while (cursor !== 0);
 
-  // Urutkan dari lastLoginAt terbaru
   profiles.sort((a, b) => {
     const aTs = a.lastLoginAt || 0;
     const bTs = b.lastLoginAt || 0;
@@ -313,9 +323,6 @@ async function scanAllProfiles(opts = {}) {
   };
 }
 
-/**
- * Delete profile berdasarkan list key Upstash + bersihkan DISCORD_USER_INDEX_KEY
- */
 async function deleteProfilesByKeys(opts = {}) {
   const redis  = getRedisClient();
   const logger = opts.logger || console;
@@ -341,7 +348,6 @@ async function deleteProfilesByKeys(opts = {}) {
     };
   }
 
-  // Ambil discordId dari key
   const discordIds = Array.from(
     new Set(
       validKeys
@@ -350,7 +356,6 @@ async function deleteProfilesByKeys(opts = {}) {
     )
   );
 
-  // Hapus profile keys
   let deletedCount = 0;
   try {
     await redis.del(...validKeys);
@@ -363,7 +368,6 @@ async function deleteProfilesByKeys(opts = {}) {
     logger.error("[serverv3] cleanup-profiles: error DEL profile keys:", err);
   }
 
-  // Update userindex
   let indexUpdated = 0;
   try {
     const raw = await redis.get(DISCORD_USER_INDEX_KEY);
@@ -585,7 +589,7 @@ async function generatePaidKeyForDiscordUser(opts) {
     if (!tokens.includes(token)) tokens.push(token);
     await setKv(kvClient, paidUserIdxKey, tokens);
 
-    logger.log(
+    console.log(
       `[serverv3] generatePaidKeyForDiscordUser KV ok. discordId=${discordId}, plan=${planRaw}, token=${token}`
     );
   } else {
@@ -610,7 +614,7 @@ async function generatePaidKeyForDiscordUser(opts) {
       value: redeemedKeys
     });
 
-    logger.log(
+    console.log(
       `[serverv3] generatePaidKeyForDiscordUser fallback file. discordId=${discordId}, plan=${planRaw}, token=${token}`
     );
   }
@@ -642,8 +646,6 @@ async function deleteDiscordUserData(opts = {}) {
 
   const nowIsoStr = nowIso();
   const tokensSet = new Set();
-
-  // ------- Legacy redeemed / deleted / exec / discord-users (store global) -----
 
   let redeemedKeys = await loadStore({
     kvClient,
@@ -726,8 +728,6 @@ async function deleteDiscordUserData(opts = {}) {
     removedProfile = true;
   }
 
-  // ------- Free / Paid key di KV (hard delete token + index) ---------
-
   let removedFreeKeys = 0;
   let removedPaidKeys = 0;
 
@@ -781,8 +781,6 @@ async function deleteDiscordUserData(opts = {}) {
     }
   }
 
-  // ------- Exec index (exhub:exec-users:index + exhub:exec-user:*) ---------
-
   if (kvClient) {
     try {
       const entryIds = await smembersKv(kvClient, EXEC_USERS_INDEX_KEY);
@@ -820,8 +818,6 @@ async function deleteDiscordUserData(opts = {}) {
     }
   }
 
-  // ------- Discord profile KV (per user profile + index array global) -------
-
   if (kvClient) {
     try {
       const profileKey      = DISCORD_USER_PROFILE_PREFIX + discordId;
@@ -845,8 +841,6 @@ async function deleteDiscordUserData(opts = {}) {
       );
     }
   }
-
-  // ------- Persist store global (redeemed/deleted/exec/discord-users) -------
 
   await saveStore({
     kvClient,
@@ -894,7 +888,7 @@ async function deleteDiscordUserData(opts = {}) {
 }
 
 // ============================================================================
-// Giveaway helpers (UPGRADED: simpan profil peserta + winners)
+// Giveaway helpers
 // ============================================================================
 
 async function loadGiveaways(kvClient, logger = console) {
@@ -1334,7 +1328,7 @@ async function deleteGiveawayById(opts) {
 }
 
 // ============================================================================
-// Registrasi route ke Express
+// Registrasi route ke Express (dipanggil dari server utama)
 // ============================================================================
 
 function registerDiscordBulkDeleteRoutes(app, options = {}) {
@@ -1349,7 +1343,7 @@ function registerDiscordBulkDeleteRoutes(app, options = {}) {
     );
   }
 
-  // Bulk delete semua data user Discord (keys, exec, profile)
+  // Bulk delete semua data user Discord
   app.post(
     "/admin/discord/bulk-delete-users",
     requireAdmin,
@@ -1451,7 +1445,6 @@ function registerDiscordBulkDeleteRoutes(app, options = {}) {
   // ADMIN CLEANUP PROFILES (scan semua profile, hapus per key)
   // ========================================================================
 
-  // GET: halaman cleanup
   app.get("/admin/cleanup", requireAdmin, async (req, res) => {
     try {
       const qRaw = String(req.query.q || "").trim();
@@ -1508,7 +1501,6 @@ function registerDiscordBulkDeleteRoutes(app, options = {}) {
     }
   });
 
-  // POST: hapus profile sesuai key yang dicentang
   app.post("/admin/cleanup/delete", requireAdmin, async (req, res) => {
     try {
       let keys =
@@ -1548,7 +1540,10 @@ function registerDiscordBulkDeleteRoutes(app, options = {}) {
     }
   });
 
-  // Manual generate paid key via Admin Panel
+  // ========================================================================
+  // Routes giveaway (API + summary)
+  // ========================================================================
+
   app.post("/admin/discord/generate-paid-key", requireAdmin, async (req, res) => {
     try {
       const discordId = String(req.body.discordId || "").trim();
@@ -1580,7 +1575,6 @@ function registerDiscordBulkDeleteRoutes(app, options = {}) {
     }
   });
 
-  // ADMIN: delete giveaway dari database
   app.post(
     "/admin/discord/giveaway/delete/:id",
     requireAdmin,
@@ -1609,7 +1603,6 @@ function registerDiscordBulkDeleteRoutes(app, options = {}) {
     }
   );
 
-  // API - create giveaway
   app.post("/api/bot/giveaway/create", requireBotAuth, async (req, res) => {
     try {
       const body = req.body || {};
@@ -1651,7 +1644,6 @@ function registerDiscordBulkDeleteRoutes(app, options = {}) {
     }
   });
 
-  // API - join giveaway
   app.post("/api/bot/giveaway/join", requireBotAuth, async (req, res) => {
     try {
       const body       = req.body || {};
@@ -1691,7 +1683,6 @@ function registerDiscordBulkDeleteRoutes(app, options = {}) {
     }
   });
 
-  // API - end giveaway
   app.post("/api/bot/giveaway/end", requireBotAuth, async (req, res) => {
     try {
       const body       = req.body || {};
@@ -1725,7 +1716,6 @@ function registerDiscordBulkDeleteRoutes(app, options = {}) {
     }
   });
 
-  // API - get detail giveaway
   app.get("/api/bot/giveaway/:id", requireBotAuth, async (req, res) => {
     try {
       const id        = String(req.params.id || "").trim();
@@ -1758,7 +1748,6 @@ function registerDiscordBulkDeleteRoutes(app, options = {}) {
     }
   });
 
-  // Web summary: /summary/ga/:id
   app.get("/summary/ga/:id", async (req, res) => {
     try {
       const id        = String(req.params.id || "").trim();
@@ -1803,7 +1792,8 @@ module.exports = {
   endGiveawayAndGenerateKeys,
   deleteGiveawayById,
   SUMMARY_BASE_URL,
-  // optional: ekspor helper cleanup kalau mau dipakai di tempat lain
+
+  // cleanup helpers (optional kalau mau dipakai di tempat lain)
   scanAllProfiles,
   deleteProfilesByKeys,
   getRedisClient
