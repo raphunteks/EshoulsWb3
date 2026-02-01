@@ -33,9 +33,12 @@
               <code>exhub:discord:userprofile:&lt;discordId&gt;</code>
               yang di-scan langsung dari Upstash oleh
               <code>scanAllProfiles()</code> di <code>serverv3.js</code>.
-              Pilih profile yang tidak diperlukan lalu hapus secara bulk.
-              Aksi ini hanya menyentuh key profile dan mengupdate
-              index <code>exhub:discord:userindex</code>.
+              Gunakan filter dan bulk action untuk membersihkan profile lama,
+              orphan (tidak ada di index), atau profile yang tidak terpakai.
+              Server akan memanggil
+              <code>deleteProfilesByKeys()</code> di <code>serverv3.js</code>
+              dan mengupdate index
+              <code>exhub:discord:userindex</code>.
             </p>
           </div>
 
@@ -88,7 +91,7 @@
               <%= typeof filteredCount !== 'undefined' ? filteredCount : 0 %>
             </div>
             <div class="key-admin-metric-sub">
-              Hasil sesudah filter pencarian di bawah.
+              Hasil sesudah filter di bawah (query dan flags).
             </div>
           </div>
 
@@ -111,6 +114,19 @@
               Profile dengan <code>inIndex === false</code>.
             </div>
           </div>
+
+          <% if (typeof scanDurationMs !== 'undefined' || typeof scannedAtLabel !== 'undefined') { %>
+            <div class="key-admin-metric-card">
+              <div class="key-admin-metric-label">Scan Info</div>
+              <div class="key-admin-metric-value">
+                <%= typeof scanDurationMs !== 'undefined' ? (scanDurationMs + ' ms') : '-' %>
+              </div>
+              <div class="key-admin-metric-sub">
+                Last scan:
+                <%= typeof scannedAtLabel !== 'undefined' ? scannedAtLabel : '-' %>
+              </div>
+            </div>
+          <% } %>
         </div>
 
         <form
@@ -131,11 +147,42 @@
             />
           </div>
 
+          <div class="key-admin-filters-group">
+            <span>Filter</span>
+            <label class="key-checkbox-inline">
+              <input
+                type="checkbox"
+                name="onlyOrphan"
+                value="1"
+                <%= onlyOrphan ? 'checked' : '' %>
+              />
+              <span>Only orphan (not in index)</span>
+            </label>
+            <label class="key-checkbox-inline">
+              <input
+                type="checkbox"
+                name="onlyNoEmail"
+                value="1"
+                <%= onlyNoEmail ? 'checked' : '' %>
+              />
+              <span>Only profiles without email</span>
+            </label>
+            <label class="key-checkbox-inline">
+              <input
+                type="checkbox"
+                name="onlyNoGuilds"
+                value="1"
+                <%= onlyNoGuilds ? 'checked' : '' %>
+              />
+              <span>Only profiles with 0 guilds</span>
+            </label>
+          </div>
+
           <div class="key-admin-filters-actions">
             <button type="submit" class="key-btn key-btn-xs key-btn-outline">
               Apply
             </button>
-            <% if (q) { %>
+            <% if (q || onlyOrphan || onlyNoEmail || onlyNoGuilds) { %>
               <a href="/admin/cleanup" class="key-btn key-btn-xs key-btn-ghost">
                 Reset
               </a>
@@ -157,6 +204,13 @@
                 <code>deleteProfilesByKeys()</code> di <code>serverv3.js</code>
                 untuk menghapus key yang dipilih dan membersihkan index
                 <code>exhub:discord:userindex</code>.
+              </p>
+              <p class="card-description">
+                Showing
+                <strong><%= typeof filteredCount !== 'undefined' ? filteredCount : (profiles ? profiles.length : 0) %></strong>
+                of
+                <strong><%= typeof totalProfiles !== 'undefined' ? totalProfiles : (profiles ? profiles.length : 0) %></strong>
+                profiles.
               </p>
             </div>
           </div>
@@ -196,6 +250,20 @@
                     0 selected
                   </span>
                   <button
+                    type="button"
+                    class="key-btn key-btn-xs key-btn-ghost"
+                    id="select-orphan-only"
+                  >
+                    Select Orphan Only
+                  </button>
+                  <button
+                    type="button"
+                    class="key-btn key-btn-xs key-btn-ghost"
+                    id="clear-selection"
+                  >
+                    Clear Selection
+                  </button>
+                  <button
                     type="submit"
                     class="key-btn key-btn-xs key-btn-outline key-btn-danger-soft"
                   >
@@ -227,7 +295,11 @@
                   </thead>
                   <tbody>
                     <% profiles.forEach(function(p) { %>
-                      <tr class="cleanup-profile-row" data-discord-id="<%= p.discordId %>">
+                      <tr
+                        class="cleanup-profile-row"
+                        data-discord-id="<%= p.discordId %>"
+                        data-in-index="<%= p.inIndex === true ? '1' : (p.inIndex === false ? '0' : '') %>"
+                      >
                         <td style="text-align:center;vertical-align:middle;">
                           <input
                             type="checkbox"
@@ -251,6 +323,12 @@
                                 username: <%= p.username %>
                               </div>
                             <% } %>
+                            <% if (p.userTier) { %>
+                              <div class="table-sub-text">
+                                Tier:
+                                <strong><%= p.userTier %></strong>
+                              </div>
+                            <% } %>
                           </div>
                         </td>
 
@@ -265,11 +343,22 @@
                               <%= p.guildCount != null ? p.guildCount : '-' %>
                             </strong>
                           </div>
+                          <% if (typeof p.keysCount !== 'undefined') { %>
+                            <div class="table-sub-text">
+                              Linked keys:
+                              <strong><%= p.keysCount %></strong>
+                            </div>
+                          <% } %>
                         </td>
 
                         <td class="table-main-text">
                           <% if (p.lastLoginAtIso) { %>
                             <div class="mono"><%= p.lastLoginAtIso %></div>
+                            <% if (p.lastLoginAgo) { %>
+                              <div class="table-sub-text">
+                                <%= p.lastLoginAgo %> ago
+                              </div>
+                            <% } %>
                           <% } else { %>
                             <div>-</div>
                           <% } %>
@@ -318,6 +407,8 @@
         var selectAll = document.getElementById("select-all-profiles");
         var checkboxes = form.querySelectorAll(".cleanup-select-checkbox");
         var selectedCountEl = document.getElementById("cleanup-selected-count");
+        var selectOrphanBtn = document.getElementById("select-orphan-only");
+        var clearSelectionBtn = document.getElementById("clear-selection");
 
         function updateSelectedCount() {
           if (!selectedCountEl) return;
@@ -355,6 +446,38 @@
             updateSelectedCount();
           });
         });
+
+        if (selectOrphanBtn) {
+          selectOrphanBtn.addEventListener("click", function () {
+            var rows = document.querySelectorAll(".cleanup-profile-row");
+            rows.forEach(function (row) {
+              var inIndex = row.getAttribute("data-in-index");
+              var checkbox = row.querySelector(".cleanup-select-checkbox");
+              if (!checkbox) return;
+              if (inIndex === "0") {
+                checkbox.checked = true;
+              } else {
+                checkbox.checked = false;
+              }
+            });
+            if (selectAll) {
+              selectAll.checked = false;
+            }
+            updateSelectedCount();
+          });
+        }
+
+        if (clearSelectionBtn) {
+          clearSelectionBtn.addEventListener("click", function () {
+            checkboxes.forEach(function (cb) {
+              cb.checked = false;
+            });
+            if (selectAll) {
+              selectAll.checked = false;
+            }
+            updateSelectedCount();
+          });
+        }
 
         updateSelectedCount();
       }
