@@ -31,12 +31,11 @@
             <p class="key-admin-subtitle admin-key-subtitle">
               Halaman ini menampilkan semua data
               <code>exhub:discord:userprofile:&lt;discordId&gt;</code>
-              yang dipindai oleh
-              <code>cleanupProfiles.scanAllProfiles()</code>.
+              yang di-scan langsung dari Upstash oleh
+              <code>scanAllProfiles()</code> di <code>serverv3.js</code>.
               Pilih profile yang tidak diperlukan lalu hapus secara bulk.
-              Aksi ini hanya menyentuh key profile dan
-              mengupdate index <code>exhub:discord:userindex</code>.
-              Key lain seperti freekey, paidkey, dan exec-users tidak ikut terhapus.
+              Aksi ini hanya menyentuh key profile dan mengupdate
+              index <code>exhub:discord:userindex</code>.
             </p>
           </div>
 
@@ -50,7 +49,6 @@
           </div>
         </header>
 
-        <!-- FLASH INFO -->
         <% if (msg || deletedCount || indexUpdated) { %>
           <div class="alert alert-info" style="margin-top:10px;">
             <div class="table-main-text">
@@ -72,7 +70,6 @@
           </div>
         <% } %>
 
-        <!-- METRICS -->
         <div class="key-admin-metrics admin-key-metrics">
           <div class="key-admin-metric-card">
             <div class="key-admin-metric-label">Total Profiles (raw)</div>
@@ -91,7 +88,7 @@
               <%= typeof filteredCount !== 'undefined' ? filteredCount : 0 %>
             </div>
             <div class="key-admin-metric-sub">
-              Sesuai pencarian di bawah.
+              Hasil sesudah filter pencarian di bawah.
             </div>
           </div>
 
@@ -116,7 +113,6 @@
           </div>
         </div>
 
-        <!-- SEARCH BAR -->
         <form
           action="/admin/cleanup"
           method="GET"
@@ -154,13 +150,13 @@
             <div class="card-header-main">
               <h2 class="section-title small">Discord Profiles (Upstash)</h2>
               <p class="card-description">
-                Daftar semua profile yang disimpan di Upstash hasil scan.
+                Daftar semua profile yang disimpan di Upstash.
                 Centang baris yang ingin dihapus lalu klik
                 <strong>Delete Selected Profiles</strong>.
                 Server akan memanggil
-                <code>cleanupProfiles.deleteProfilesByKeys()</code>
-                untuk key yang kamu pilih dan menghapus ID tersebut
-                dari <code>exhub:discord:userindex</code>.
+                <code>deleteProfilesByKeys()</code> di <code>serverv3.js</code>
+                untuk menghapus key yang dipilih dan membersihkan index
+                <code>exhub:discord:userindex</code>.
               </p>
             </div>
           </div>
@@ -190,7 +186,7 @@
                   <code>exhub:discord:userprofile:&lt;id&gt;</code>
                   yang akan dihapus. Index
                   <code>exhub:discord:userindex</code> akan diupdate
-                  agar tidak lagi berisi Discord ID yang dihapus di sini.
+                  agar tidak lagi berisi Discord ID tersebut.
                 </div>
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                   <span
@@ -232,7 +228,6 @@
                   <tbody>
                     <% profiles.forEach(function(p) { %>
                       <tr class="cleanup-profile-row" data-discord-id="<%= p.discordId %>">
-                        <!-- SELECT -->
                         <td style="text-align:center;vertical-align:middle;">
                           <input
                             type="checkbox"
@@ -243,7 +238,6 @@
                           />
                         </td>
 
-                        <!-- DISCORD USER -->
                         <td class="table-main-text">
                           <div class="discord-user-meta">
                             <div class="discord-user-name">
@@ -260,7 +254,6 @@
                           </div>
                         </td>
 
-                        <!-- EMAIL / GUILDS -->
                         <td class="table-main-text">
                           <div class="table-sub-text mono">
                             Email:
@@ -268,11 +261,12 @@
                           </div>
                           <div class="table-sub-text">
                             Guilds:
-                            <strong><%= p.guildCount != null ? p.guildCount : '-' %></strong>
+                            <strong>
+                              <%= p.guildCount != null ? p.guildCount : '-' %>
+                            </strong>
                           </div>
                         </td>
 
-                        <!-- LAST LOGIN -->
                         <td class="table-main-text">
                           <% if (p.lastLoginAtIso) { %>
                             <div class="mono"><%= p.lastLoginAtIso %></div>
@@ -281,7 +275,6 @@
                           <% } %>
                         </td>
 
-                        <!-- INDEX STATUS -->
                         <td class="table-main-text">
                           <% if (p.inIndex === true) { %>
                             <span class="status-pill status-pill--active">
@@ -301,7 +294,6 @@
                           <% } %>
                         </td>
 
-                        <!-- KV KEY -->
                         <td class="table-main-text">
                           <div class="mono"><%= p.key %></div>
                         </td>
@@ -317,7 +309,6 @@
     </div>
   </div>
 
-  <!-- JS: bulk select -->
   <script>
     (function () {
       function initCleanupBulkSelect() {
