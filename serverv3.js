@@ -5,25 +5,12 @@ const path = require("path");
 const { Redis } = require("@upstash/redis"); // untuk SCAN profile
 
 // ============================================================================
-// KV client utama (defaultKv) via @vercel/kv
+// KV client utama sekarang di-pass dari server.js (kvClientAdapter).
+// Di file ini defaultKv sengaja dibiarkan null agar tidak duplikasi inisialisasi
+// @vercel/kv seperti di server.js.
 // ============================================================================
 
 let defaultKv = null;
-try {
-  const kvModule = require("@vercel/kv");
-  defaultKv = kvModule.kv || kvModule.default || null;
-  if (!defaultKv) {
-    console.warn(
-      "[serverv3] @vercel/kv ditemukan tapi tidak ada properti kv/default"
-    );
-  }
-} catch (err) {
-  console.warn(
-    "[serverv3] @vercel/kv tidak tersedia, pakai file JSON lokal saja.",
-    err.message
-  );
-  defaultKv = null;
-}
 
 // Base URL untuk summary giveaway web.
 const SUMMARY_BASE_URL = (
@@ -215,8 +202,16 @@ async function scanAllProfiles(opts = {}) {
   const logger = opts.logger || console;
   const count  = opts.count || DEFAULT_SCAN_CNT;
 
+  // Revisi: kalau Redis tidak tersedia, jangan throw (hindari 500),
+  // tapi balikan list kosong supaya /admin/cleanup tetap bisa dibuka.
   if (!redis) {
-    throw new Error("[serverv3] cleanup-profiles: Redis client tidak tersedia");
+    logger.warn(
+      "[serverv3] cleanup-profiles: Redis client tidak tersedia, skip scan."
+    );
+    return {
+      profiles: [],
+      indexCount: 0
+    };
   }
 
   // Load userindex untuk tandai orphan
@@ -328,8 +323,16 @@ async function deleteProfilesByKeys(opts = {}) {
   const logger = opts.logger || console;
   let keys     = opts.keys || [];
 
+  // Revisi: kalau Redis tidak tersedia, jangan throw. Balikkan hasil kosong.
   if (!redis) {
-    throw new Error("[serverv3] cleanup-profiles: Redis client tidak tersedia");
+    logger.warn(
+      "[serverv3] cleanup-profiles: Redis client tidak tersedia, skip delete."
+    );
+    return {
+      deleted: 0,
+      indexUpdated: 0,
+      discordIds: []
+    };
   }
 
   if (!Array.isArray(keys)) {
