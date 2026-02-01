@@ -802,7 +802,7 @@ async function sanitizeGiveawayForPublic(g, opts = {}) {
     const discriminator = entry.discriminator || prof.discriminator || null;
     const avatar        = entry.avatar || prof.avatar || prof.avatarHash || null;
 
-    let avatarUrl = null;
+  let avatarUrl = null;
     if (prof.avatarUrl) {
       avatarUrl = prof.avatarUrl;
     } else if (prof.avatarURL) {
@@ -1190,12 +1190,14 @@ function registerDiscordBulkDeleteRoutes(app, options = {}) {
       const indexUpdated = req.query.indexUpdated || null;
       const msg          = req.query.msg || null;
 
+      // Scan semua profile dari KV/Upstash
       const scanResult = await cleanupProfiles.scanAllProfiles({
+        kvClient,
         logger
       });
 
-      let profiles       = scanResult.profiles || [];
-      const indexCount   = scanResult.indexCount || 0;
+      let profiles        = scanResult.profiles || [];
+      const indexCount    = scanResult.indexCount || 0;
       const totalProfiles = profiles.length;
 
       if (q) {
@@ -1262,8 +1264,9 @@ function registerDiscordBulkDeleteRoutes(app, options = {}) {
       }
 
       const result = await cleanupProfiles.deleteProfilesByKeys({
-        keys,
-        logger
+        kvClient,
+        logger,
+        keys
       });
 
       const params = new URLSearchParams();
