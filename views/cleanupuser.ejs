@@ -31,10 +31,12 @@
             <p class="key-admin-subtitle admin-key-subtitle">
               Halaman ini menampilkan semua data
               <code>exhub:discord:userprofile:&lt;discordId&gt;</code>
-              dari Upstash. Pilih profile yang tidak diperlukan
-              lalu hapus secara bulk. Aksi ini tidak menyentuh keys lain
-              (freekey / paidkey / exec-users), hanya profile dan
-              index <code>exhub:discord:userindex</code>.
+              yang dipindai oleh
+              <code>cleanupProfiles.scanAllProfiles()</code>.
+              Pilih profile yang tidak diperlukan lalu hapus secara bulk.
+              Aksi ini hanya menyentuh key profile dan
+              mengupdate index <code>exhub:discord:userindex</code>.
+              Key lain seperti freekey, paidkey, dan exec-users tidak ikut terhapus.
             </p>
           </div>
 
@@ -152,13 +154,13 @@
             <div class="card-header-main">
               <h2 class="section-title small">Discord Profiles (Upstash)</h2>
               <p class="card-description">
-                Daftar semua profile yang disimpan di Upstash.
+                Daftar semua profile yang disimpan di Upstash hasil scan.
                 Centang baris yang ingin dihapus lalu klik
                 <strong>Delete Selected Profiles</strong>.
-                Aksi ini hanya menjalankan perintah
-                <code>DEL</code> pada key yang dicentang dan
-                membersihkan <code>exhub:discord:userindex</code>
-                untuk Discord ID tersebut.
+                Server akan memanggil
+                <code>cleanupProfiles.deleteProfilesByKeys()</code>
+                untuk key yang kamu pilih dan menghapus ID tersebut
+                dari <code>exhub:discord:userindex</code>.
               </p>
             </div>
           </div>
@@ -184,7 +186,8 @@
               >
                 <div class="table-sub-text">
                   Centang profile yang ingin dihapus permanen.
-                  Hanya key <code>exhub:discord:userprofile:&lt;id&gt;</code>
+                  Hanya key
+                  <code>exhub:discord:userprofile:&lt;id&gt;</code>
                   yang akan dihapus. Index
                   <code>exhub:discord:userindex</code> akan diupdate
                   agar tidak lagi berisi Discord ID yang dihapus di sini.
