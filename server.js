@@ -5,88 +5,13 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const express = require('express');
-// body-parser dihapus, pakai express.urlencoded bawaan
+const bodyParser = require('body-parser');
 const cookieSession = require('cookie-session');
 const multer = require('multer');
-
-// ======================================================
-// Simple fetch polyfill (untuk Node < 18, tanpa dependency)
-// ======================================================
-let fetchFn = global.fetch;
-
-if (!fetchFn) {
-  const https = require('https');
-  const http = require('http');
-
-  fetchFn = function simpleFetch(url, options = {}) {
-    return new Promise((resolve, reject) => {
-      try {
-        const parsedUrl = new URL(url);
-        const lib = parsedUrl.protocol === 'https:' ? https : http;
-
-        const reqOptions = {
-          method: options.method || 'GET',
-          headers: options.headers || {},
-          hostname: parsedUrl.hostname,
-          port:
-            parsedUrl.port ||
-            (parsedUrl.protocol === 'https:' ? 443 : 80),
-          path: parsedUrl.pathname + (parsedUrl.search || '')
-        };
-
-        const req = lib.request(reqOptions, (res) => {
-          let data = '';
-          res.on('data', (chunk) => {
-            data += chunk;
-          });
-          res.on('end', () => {
-            const status = res.statusCode || 0;
-            resolve({
-              ok: status >= 200 && status < 300,
-              status,
-              text: async () => data,
-              json: async () => {
-                try {
-                  return JSON.parse(data);
-                } catch (e) {
-                  throw new Error('Invalid JSON from ' + url);
-                }
-              }
-            });
-          });
-        });
-
-        req.on('error', reject);
-
-        if (options.body) {
-          req.write(options.body);
-        }
-
-        req.end();
-      } catch (err) {
-        reject(err);
-      }
-    });
-  };
-
-  global.fetch = fetchFn;
-}
-
-const fetch = fetchFn;
-
-// ======================================================
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 const PROCESS_START_TIME = Date.now();
-const NODE_ENV = process.env.NODE_ENV || 'development';
-
-// Base URL dinamis untuk loader (Vercel / lokal)
-const PUBLIC_BASE_URL =
-  process.env.PUBLIC_BASE_URL ||
-  (process.env.VERCEL_URL
-    ? `https://${process.env.VERCEL_URL}`
-    : `http://localhost:${PORT}`);
 
 // ======================================================
 // Integrasi serverv3 (Discord bulk delete)
@@ -118,7 +43,7 @@ const KV_TOKEN = process.env.KV_REST_API_TOKEN;
 const hasKV = !!(KV_URL && KV_TOKEN);
 
 async function kvRequest(pathPart) {
-  if (!hasKV) return null;
+  if (!hasKV || typeof fetch === 'undefined') return null;
 
   const url = `${KV_URL}/${pathPart}`;
   try {
@@ -246,10 +171,6 @@ const KV_RAW_BODY_PREFIX = 'exhub:raw-body:';
 
 const KV_SITE_CONFIG_KEY = 'exhub:site-config';
 const KV_WEB_KEYS_KEY = 'exhub:web-keys';
-
-// Discord profile cleanup
-const KV_DISCORD_PROFILE_PREFIX = 'exhub:discord:userprofile:';
-const KV_DISCORD_USERINDEX_KEY = 'exhub:discord:userindex';
 
 // generatekey (lama, hanya untuk admin key manager)
 const MAX_KEYS_PER_IP = parseInt(process.env.MAX_KEYS_PER_IP || '10', 10);
@@ -1393,148 +1314,6 @@ async function buildWebKeysAdminData() {
 }
 
 // ======================================================
-// Discord Profile Cleanup helpers (Upstash)
-// ======================================================
-
-async function loadDiscordProfilesForCleanup({ query }) {
-  const q = (query || '').trim();
-  const qLower = q.toLowerCase();
-
-  if (!hasKV) {
-    console.warn(
-      '[cleanup] Upstash KV not configured, returning empty Discord profiles.'
-    );
-    return {
-      profiles: [],
-      totalProfiles: 0,
-      filteredCount: 0,
-      indexCount: 0,
-      orphanCount: 0
-    };
-  }
-
-  let indexIds = [];
-  try {
-    const rawIndex = await kvSMembers(KV_DISCORD_USERINDEX_KEY);
-    if (Array.isArray(rawIndex)) {
-      indexIds = rawIndex
-        .map((id) => (id != null ? String(id).trim() : ''))
-        .filter((id) => id !== '');
-    }
-  } catch (err) {
-    console.error(
-      '[cleanup] Failed to read exhub:discord:userindex from KV:',
-      err
-    );
-  }
-
-  const indexCount = indexIds.length;
-
-  const profiles = [];
-
-  for (const discordId of indexIds) {
-    const key = KV_DISCORD_PROFILE_PREFIX + discordId;
-    try {
-      const raw = await kvGet(key);
-      if (!raw) continue;
-
-      let obj = raw;
-      if (typeof raw === 'string') {
-        try {
-          obj = JSON.parse(raw);
-        } catch (err) {
-          // kalau bukan JSON, simpan minimal
-          obj = { raw };
-        }
-      }
-
-      const p = obj && typeof obj === 'object' ? obj : {};
-
-      const safeDiscordId =
-        p.discordId != null
-          ? String(p.discordId)
-          : p.id != null
-          ? String(p.id)
-          : discordId;
-
-      const globalName =
-        p.globalName ||
-        p.global_name ||
-        p.displayName ||
-        p.global_name_normalized ||
-        null;
-
-      const username =
-        p.username ||
-        p.userName ||
-        p.name ||
-        p.discordUsername ||
-        null;
-
-      const email = p.email || p.mail || null;
-
-      let guildCount = null;
-      if (typeof p.guildCount === 'number') {
-        guildCount = p.guildCount;
-      } else if (Array.isArray(p.guilds)) {
-        guildCount = p.guilds.length;
-      }
-
-      const lastLoginAtIso =
-        p.lastLoginAtIso ||
-        p.lastLoginAt ||
-        p.lastSeenAt ||
-        p.lastSyncAt ||
-        null;
-
-      const normalized = {
-        discordId: safeDiscordId,
-        globalName: globalName || null,
-        username: username || null,
-        email: email || null,
-        guildCount: guildCount != null ? guildCount : null,
-        lastLoginAtIso: lastLoginAtIso || null,
-        inIndex: true,
-        key
-      };
-
-      // filter text
-      let match = true;
-      if (qLower) {
-        const haystack =
-          [
-            normalized.discordId || '',
-            normalized.username || '',
-            normalized.globalName || '',
-            normalized.email || ''
-          ]
-            .join(' ')
-            .toLowerCase() || '';
-        match = haystack.includes(qLower);
-      }
-
-      if (match) {
-        profiles.push(normalized);
-      }
-    } catch (err) {
-      console.error('[cleanup] Failed to load/parse profile for key', key, err);
-    }
-  }
-
-  const totalProfiles = indexCount; // yang kita scan berbasis index
-  const filteredCount = profiles.length;
-  const orphanCount = 0; // tanpa SCAN prefix, kita tidak bisa hitung orphan dengan akurat
-
-  return {
-    profiles,
-    totalProfiles,
-    filteredCount,
-    indexCount,
-    orphanCount
-  };
-}
-
-// ======================================================
 // Express setup
 // ======================================================
 
@@ -1542,11 +1321,8 @@ app.set('view engine', 'ejs');
 app.set('views', path.join(__dirname, 'views'));
 app.use(express.static(path.join(__dirname, 'public')));
 
-// IP real dari proxy (Vercel/Railway)
-app.set('trust proxy', 1);
-
-// body parser (pakai bawaan express)
-app.use(express.urlencoded({ extended: true }));
+// body parser
+app.use(bodyParser.urlencoded({ extended: true }));
 app.use(express.json());
 
 // session
@@ -1607,7 +1383,7 @@ app.get('/api/script/:id', async (req, res) => {
   const scripts = await loadScripts();
   const script = scripts.find((s) => s.id === scriptId);
 
-  const loaderSnippet = `loadstring(game:HttpGet("${PUBLIC_BASE_URL}/api/script/${scriptId}", true))()`;
+  const loaderSnippet = `loadstring(game:HttpGet("https://exc-webs.vercel.app/api/script/${scriptId}", true))()`;
 
   if (!script) {
     return res.status(404).render('api-404', {
@@ -2385,9 +2161,7 @@ app.get('/admin/search/user', requireAdmin, async (req, res) => {
 
     if (/^\d+$/.test(q)) {
       try {
-        const resp = await fetch(
-          `https://users.roblox.com/v1/users/${q}`
-        );
+        const resp = await fetch(`https://users.roblox.com/v1/users/${q}`);
         if (!resp.ok) {
           throw new Error(`Roblox users API error: ${resp.status}`);
         }
@@ -2405,17 +2179,14 @@ app.get('/admin/search/user', requireAdmin, async (req, res) => {
       }
     } else {
       try {
-        const resp = await fetch(
-          'https://users.roblox.com/v1/usernames/users',
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              usernames: [q],
-              excludeBannedUsers: false
-            })
-          }
-        );
+        const resp = await fetch('https://users.roblox.com/v1/usernames/users', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            usernames: [q],
+            excludeBannedUsers: false
+          })
+        });
 
         if (!resp.ok) {
           throw new Error(`Roblox usernames API error: ${resp.status}`);
@@ -2559,142 +2330,6 @@ app.post('/admin/exec-users/delete', requireAdmin, async (req, res) => {
     console.error('Failed to delete exec user entry:', err);
     const back = req.get('Referrer') || '/admin';
     return res.redirect(back);
-  }
-});
-
-// ======================================================
-// Admin: Discord Profile Cleanup (/admin/cleanup)
-// ======================================================
-
-app.get('/admin/cleanup', requireAdmin, async (req, res) => {
-  try {
-    const q = (req.query.q || '').trim();
-
-    const msg = (req.query.msg || '').trim() || null;
-
-    let deletedCount = null;
-    if (req.query.deletedCount != null) {
-      const n = parseInt(String(req.query.deletedCount), 10);
-      deletedCount = Number.isNaN(n) ? null : n;
-    }
-
-    let indexUpdated = null;
-    if (req.query.indexUpdated != null) {
-      const n = parseInt(String(req.query.indexUpdated), 10);
-      indexUpdated = Number.isNaN(n) ? null : n;
-    }
-
-    const cleanupData = await loadDiscordProfilesForCleanup({ query: q });
-
-    return res.render('cleanupuser', {
-      title: 'Admin – Cleanup Discord Profiles',
-      isAdmin: true,
-      msg,
-      deletedCount,
-      indexUpdated,
-      q,
-      totalProfiles: cleanupData.totalProfiles,
-      filteredCount: cleanupData.filteredCount,
-      indexCount: cleanupData.indexCount,
-      orphanCount: cleanupData.orphanCount,
-      profiles: cleanupData.profiles
-    });
-  } catch (err) {
-    console.error('Error rendering /admin/cleanup:', err);
-    return res.render('cleanupuser', {
-      title: 'Admin – Cleanup Discord Profiles',
-      isAdmin: true,
-      msg: 'Terjadi kesalahan saat memuat data profile.',
-      deletedCount: null,
-      indexUpdated: null,
-      q: (req.query.q || '').trim(),
-      totalProfiles: 0,
-      filteredCount: 0,
-      indexCount: 0,
-      orphanCount: 0,
-      profiles: []
-    });
-  }
-});
-
-app.post('/admin/cleanup/delete', requireAdmin, async (req, res) => {
-  try {
-    let selectedKeys = req.body.selectedKeys;
-    const backBase = '/admin/cleanup';
-
-    if (!selectedKeys) {
-      const msg = 'Tidak ada profile yang dipilih.';
-      return res.redirect(`${backBase}?msg=${encodeURIComponent(msg)}`);
-    }
-
-    if (!Array.isArray(selectedKeys)) {
-      selectedKeys = [selectedKeys];
-    }
-
-    const uniqueKeys = Array.from(
-      new Set(
-        selectedKeys
-          .map((k) => String(k || '').trim())
-          .filter((k) => k !== '')
-      )
-    );
-
-    if (!uniqueKeys.length) {
-      const msg = 'Tidak ada profile valid yang dipilih.';
-      return res.redirect(`${backBase}?msg=${encodeURIComponent(msg)}`);
-    }
-
-    let deletedCount = 0;
-    let indexUpdated = 0;
-
-    if (!hasKV) {
-      const msg =
-        'Upstash KV tidak dikonfigurasi. Tidak dapat menghapus profile.';
-      return res.redirect(`${backBase}?msg=${encodeURIComponent(msg)}`);
-    }
-
-    for (const key of uniqueKeys) {
-      try {
-        await kvDel(key);
-        deletedCount++;
-
-        if (key.startsWith(KV_DISCORD_PROFILE_PREFIX)) {
-          const discordId = key.slice(KV_DISCORD_PROFILE_PREFIX.length);
-          if (discordId) {
-            try {
-              const r = await kvSRem(KV_DISCORD_USERINDEX_KEY, discordId);
-              if (typeof r === 'number' && r > 0) {
-                indexUpdated += r;
-              }
-            } catch (err) {
-              console.error(
-                '[cleanup] Failed to SREM from userindex for discordId',
-                discordId,
-                err
-              );
-            }
-          }
-        }
-      } catch (err) {
-        console.error('[cleanup] Failed to delete profile key', key, err);
-      }
-    }
-
-    const msg =
-      deletedCount > 0
-        ? `Berhasil menghapus ${deletedCount} profile dari Upstash.`
-        : 'Tidak ada profile yang terhapus.';
-
-    const redirectUrl =
-      `${backBase}?msg=${encodeURIComponent(msg)}` +
-      `&deletedCount=${encodeURIComponent(deletedCount)}` +
-      `&indexUpdated=${encodeURIComponent(indexUpdated)}`;
-
-    return res.redirect(redirectUrl);
-  } catch (err) {
-    console.error('Error in /admin/cleanup/delete:', err);
-    const msg = 'Terjadi kesalahan saat menghapus profile.';
-    return res.redirect(`/admin/cleanup?msg=${encodeURIComponent(msg)}`);
   }
 });
 
@@ -3573,23 +3208,6 @@ app.get('/:rawId.raw', async (req, res, next) => {
 });
 
 // ======================================================
-// Global error handler (log semua error tak tertangani)
-// ======================================================
-
-app.use((err, req, res, next) => {
-  console.error(
-    '[GLOBAL ERROR]',
-    req.method,
-    req.originalUrl,
-    err && err.stack ? err.stack : err
-  );
-  if (res.headersSent) {
-    return next(err);
-  }
-  res.status(500).send('Internal server error.');
-});
-
-// ======================================================
 // Fallback 404
 // ======================================================
 
@@ -3605,7 +3223,7 @@ app.use(async (req, res) => {
 
 if (require.main === module) {
   app.listen(PORT, () => {
-    console.log(`ExHub site running on ${PUBLIC_BASE_URL}`);
+    console.log(`ExHub site running on http://localhost:${PORT}`);
   });
 }
 
