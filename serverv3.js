@@ -1,9 +1,8 @@
 "use strict";
+
 const fs   = require("fs");
 const path = require("path");
-
-// cleanup profiles (scan + delete per key)
-const cleanupProfiles = require("./scripts/cleanup-profiles");
+const { Redis } = require("@upstash/redis"); // untuk SCAN profile
 
 let defaultKv = null;
 try {
@@ -14,12 +13,14 @@ try {
     console.warn("[serverv3] @vercel/kv ditemukan tapi tidak ada properti kv/default");
   }
 } catch (err) {
-  console.warn("[serverv3] @vercel/kv tidak tersedia, pakai file JSON lokal saja.", err.message);
+  console.warn(
+    "[serverv3] @vercel/kv tidak tersedia, pakai file JSON lokal saja.",
+    err.message
+  );
   defaultKv = null;
 }
 
 // Base URL untuk summary giveaway web.
-// Disarankan ENV: SUMMARY_BASE_URL=https://exc-webs.vercel.app/summary
 const SUMMARY_BASE_URL = (
   process.env.SUMMARY_BASE_URL || "https://exc-webs.vercel.app/summary"
 ).replace(/\/+$/, "");
@@ -161,6 +162,238 @@ async function sremKv(kvClient, key, member) {
   } catch (err) {
     console.error("[serverv3] KV srem error:", key, member, err);
   }
+}
+
+// ============================================================================
+// Redis client khusus cleanup profile (SCAN + DEL langsung ke Upstash)
+// ============================================================================
+
+const DEFAULT_SCAN_CNT = 200;
+
+function createRedisClient() {
+  const url =
+    process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
+  const token =
+    process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
+
+  if (!url || !token) {
+    console.warn(
+      "[serverv3] cleanup-profiles: KV_REST_API_URL / KV_REST_API_TOKEN belum di-set. " +
+        "Scan dan delete profile tidak bisa jalan."
+    );
+    return null;
+  }
+
+  return new Redis({ url, token });
+}
+
+let redisClient = createRedisClient();
+
+function getRedisClient() {
+  return redisClient;
+}
+
+/**
+ * Scan semua profile exhub:discord:userprofile:<discordId>
+ * Output:
+ *   - profiles[]: { key, discordId, username, globalName, email, guildCount, lastLoginAt, lastLoginAtIso, inIndex, raw }
+ *   - indexCount: panjang array exhub:discord:userindex
+ */
+async function scanAllProfiles(opts = {}) {
+  const redis  = getRedisClient();
+  const logger = opts.logger || console;
+  const count  = opts.count || DEFAULT_SCAN_CNT;
+
+  if (!redis) {
+    throw new Error("[serverv3] cleanup-profiles: Redis client tidak tersedia");
+  }
+
+  // Load userindex untuk tandai orphan
+  let indexArr = [];
+  try {
+    const raw = await redis.get(DISCORD_USER_INDEX_KEY);
+    if (Array.isArray(raw)) {
+      indexArr = raw;
+    }
+  } catch (err) {
+    logger.error("[serverv3] cleanup-profiles: gagal load userindex:", err);
+  }
+
+  const indexSet = new Set(indexArr.map((id) => String(id)));
+
+  const matchPattern = DISCORD_USER_PROFILE_PREFIX + "*";
+  let cursor = 0;
+  const profiles = [];
+  let totalKeys = 0;
+
+  logger.log("[serverv3] cleanup-profiles: Start SCAN pattern:", matchPattern);
+
+  do {
+    const [nextCursor, keys] = await redis.scan(cursor, {
+      match: matchPattern,
+      count
+    });
+
+    cursor = Number(nextCursor) || 0;
+
+    if (keys && keys.length) {
+      totalKeys += keys.length;
+
+      const values = await Promise.all(keys.map((key) => redis.get(key)));
+
+      keys.forEach((key, idx) => {
+        const val = values[idx];
+        if (!val) return;
+
+        let parsed = val;
+        if (typeof val === "string") {
+          try {
+            parsed = JSON.parse(val);
+          } catch (_) {
+            parsed = { raw: val };
+          }
+        }
+
+        const idFromKey = key.split(":").pop();
+        const discordId = String(
+          parsed.id ||
+            parsed.discordId ||
+            idFromKey ||
+            ""
+        ).trim();
+
+        const username   = parsed.username || null;
+        const globalName =
+          parsed.global_name || parsed.globalName || null;
+        const email      = parsed.email || null;
+        const guildCount =
+          typeof parsed.guildCount === "number" ? parsed.guildCount : null;
+        const lastLoginAt = parsed.lastLoginAt || null;
+        const lastLoginAtIso =
+          lastLoginAt != null ? new Date(lastLoginAt).toISOString() : null;
+
+        const inIndex =
+          discordId && indexSet.size > 0 ? indexSet.has(discordId) : null;
+
+        profiles.push({
+          key,
+          discordId,
+          username,
+          globalName,
+          email,
+          guildCount,
+          lastLoginAt,
+          lastLoginAtIso,
+          inIndex,
+          raw: parsed
+        });
+      });
+    }
+  } while (cursor !== 0);
+
+  // Urutkan dari lastLoginAt terbaru
+  profiles.sort((a, b) => {
+    const aTs = a.lastLoginAt || 0;
+    const bTs = b.lastLoginAt || 0;
+    return bTs - aTs;
+  });
+
+  logger.log(
+    "[serverv3] cleanup-profiles: Scan selesai. Keys:",
+    totalKeys,
+    "Profiles:",
+    profiles.length,
+    "IndexCount:",
+    indexSet.size
+  );
+
+  return {
+    profiles,
+    indexCount: indexSet.size
+  };
+}
+
+/**
+ * Delete profile berdasarkan list key Upstash + bersihkan DISCORD_USER_INDEX_KEY
+ */
+async function deleteProfilesByKeys(opts = {}) {
+  const redis  = getRedisClient();
+  const logger = opts.logger || console;
+  let keys     = opts.keys || [];
+
+  if (!redis) {
+    throw new Error("[serverv3] cleanup-profiles: Redis client tidak tersedia");
+  }
+
+  if (!Array.isArray(keys)) {
+    keys = [keys];
+  }
+
+  const validKeys = keys
+    .map((k) => String(k || "").trim())
+    .filter((k) => k && k.startsWith(DISCORD_USER_PROFILE_PREFIX));
+
+  if (!validKeys.length) {
+    return {
+      deleted: 0,
+      indexUpdated: 0,
+      discordIds: []
+    };
+  }
+
+  // Ambil discordId dari key
+  const discordIds = Array.from(
+    new Set(
+      validKeys
+        .map((k) => k.split(":").pop())
+        .filter((id) => !!id)
+    )
+  );
+
+  // Hapus profile keys
+  let deletedCount = 0;
+  try {
+    await redis.del(...validKeys);
+    deletedCount = validKeys.length;
+    logger.log(
+      "[serverv3] cleanup-profiles: Deleted profile keys:",
+      deletedCount
+    );
+  } catch (err) {
+    logger.error("[serverv3] cleanup-profiles: error DEL profile keys:", err);
+  }
+
+  // Update userindex
+  let indexUpdated = 0;
+  try {
+    const raw = await redis.get(DISCORD_USER_INDEX_KEY);
+    if (Array.isArray(raw) && raw.length) {
+      const idSet = new Set(discordIds.map((id) => String(id)));
+      const filtered = raw
+        .map((id) => String(id || "").trim())
+        .filter((id) => id && !idSet.has(id));
+
+      indexUpdated = raw.length - filtered.length;
+
+      if (indexUpdated > 0) {
+        await redis.set(DISCORD_USER_INDEX_KEY, filtered);
+        logger.log(
+          "[serverv3] cleanup-profiles: Updated userindex. Before:",
+          raw.length,
+          "After:",
+          filtered.length
+        );
+      }
+    }
+  } catch (err) {
+    logger.error("[serverv3] cleanup-profiles: error update userindex:", err);
+  }
+
+  return {
+    deleted: deletedCount,
+    indexUpdated,
+    discordIds
+  };
 }
 
 // ============================================================================
@@ -396,7 +629,7 @@ async function generatePaidKeyForDiscordUser(opts) {
 // Delete semua data per Discord ID
 // ============================================================================
 
-async function deleteDiscordUserData(opts) {
+async function deleteDiscordUserData(opts = {}) {
   const discordId = String(opts.discordId || "").trim();
   const kvClient  = opts.kvClient || defaultKv;
   const logger    = opts.logger || console;
@@ -420,7 +653,10 @@ async function deleteDiscordUserData(opts) {
   });
 
   if (!Array.isArray(redeemedKeys)) {
-    logger.warn("[serverv3] WARNING: redeemedKeys bukan array. Nilai:", typeof redeemedKeys);
+    logger.warn(
+      "[serverv3] WARNING: redeemedKeys bukan array. Nilai:",
+      typeof redeemedKeys
+    );
     redeemedKeys = [];
   }
 
@@ -510,13 +746,11 @@ async function deleteDiscordUserData(opts) {
 
           const recKey = FREE_TOKEN_PREFIX + token;
 
-          // HAPUS record token dari KV (bukan cuma flag deleted)
           await delKv(kvClient, recKey);
           removedFreeKeys++;
         }
       }
 
-      // Hapus index user -> tokens juga
       await delKv(kvClient, freeIdxKey);
     } catch (err) {
       logger.error("[serverv3] error bulk delete free keys:", err);
@@ -536,13 +770,11 @@ async function deleteDiscordUserData(opts) {
 
           const recKey = PAID_TOKEN_PREFIX + token;
 
-          // HAPUS record token dari KV (bukan cuma flag deleted)
           await delKv(kvClient, recKey);
           removedPaidKeys++;
         }
       }
 
-      // Hapus index user -> tokens juga
       await delKv(kvClient, paidIdxKey);
     } catch (err) {
       logger.error("[serverv3] error bulk delete paid keys:", err);
@@ -566,14 +798,15 @@ async function deleteDiscordUserData(opts) {
           const entryDiscordId = entry.discordId || entry.ownerDiscordId || null;
           const entryToken     = String(
             entry.keyToken ||
-            entry.token   ||
-            entry.key     ||
-            entry.keyId   ||
-            ""
+              entry.token ||
+              entry.key ||
+              entry.keyId ||
+              ""
           ).trim();
 
-          const matchDiscord = entryDiscordId && String(entryDiscordId) === discordId;
-          const matchToken   = entryToken && tokensSet.has(entryToken);
+          const matchDiscord =
+            entryDiscordId && String(entryDiscordId) === discordId;
+          const matchToken = entryToken && tokensSet.has(entryToken);
 
           if (matchDiscord || matchToken) {
             await delKv(kvClient, entryKey);
@@ -606,7 +839,10 @@ async function deleteDiscordUserData(opts) {
         await setKv(kvClient, DISCORD_USER_INDEX_KEY, filtered);
       }
     } catch (err) {
-      logger.error("[serverv3] error cleanup discord user index/profile:", err);
+      logger.error(
+        "[serverv3] error cleanup discord user index/profile:",
+        err
+      );
     }
   }
 
@@ -685,7 +921,6 @@ async function saveGiveaways(kvClient, giveaways) {
   });
 }
 
-// Normalisasi peserta/winner ke objek snapshot
 function normalizeParticipant(entry) {
   if (!entry) return null;
   if (typeof entry === "string") {
@@ -710,7 +945,6 @@ function normalizeParticipant(entry) {
   return null;
 }
 
-// Muat map profil Discord dari KV dan store legacy
 async function loadDiscordProfilesMap({ kvClient, logger = console, discordIds }) {
   const out = {};
   const ids = Array.from(
@@ -722,7 +956,6 @@ async function loadDiscordProfilesMap({ kvClient, logger = console, discordIds }
   );
   if (!ids.length) return out;
 
-  // Mode baru: per user profile di KV
   if (kvClient) {
     for (const id of ids) {
       try {
@@ -732,12 +965,15 @@ async function loadDiscordProfilesMap({ kvClient, logger = console, discordIds }
           out[id] = prof;
         }
       } catch (err) {
-        logger.error("[serverv3] loadDiscordProfilesMap: error get profile", id, err);
+        logger.error(
+          "[serverv3] loadDiscordProfilesMap: error get profile",
+          id,
+          err
+        );
       }
     }
   }
 
-  // Mode legacy: map besar discord-users
   try {
     const legacyStore = await loadStore({
       kvClient,
@@ -753,13 +989,15 @@ async function loadDiscordProfilesMap({ kvClient, logger = console, discordIds }
       }
     }
   } catch (err) {
-    logger.error("[serverv3] loadDiscordProfilesMap: error load legacy store", err);
+    logger.error(
+      "[serverv3] loadDiscordProfilesMap: error load legacy store",
+      err
+    );
   }
 
   return out;
 }
 
-// Untuk response publik / summary - merge snapshot dengan profil Discord
 async function sanitizeGiveawayForPublic(g, opts = {}) {
   if (!g) return null;
 
@@ -792,17 +1030,19 @@ async function sanitizeGiveawayForPublic(g, opts = {}) {
     const id   = entry.discordId;
     const prof = (id && profileMap[id]) || {};
 
-    const username = entry.username || prof.username || prof.userName || null;
+    const username =
+      entry.username || prof.username || prof.userName || null;
     const globalName =
       entry.globalName ||
       entry.displayName ||
       prof.globalName ||
       prof.displayName ||
       null;
-    const discriminator = entry.discriminator || prof.discriminator || null;
-    const avatar        = entry.avatar || prof.avatar || prof.avatarHash || null;
+    const discriminator =
+      entry.discriminator || prof.discriminator || null;
+    const avatar = entry.avatar || prof.avatar || prof.avatarHash || null;
 
-  let avatarUrl = null;
+    let avatarUrl = null;
     if (prof.avatarUrl) {
       avatarUrl = prof.avatarUrl;
     } else if (prof.avatarURL) {
@@ -935,7 +1175,7 @@ async function joinGiveaway(opts) {
 
   const profile = {
     discordId,
-    username: opts.username || null,
+    username:   opts.username || null,
     globalName: opts.globalName || opts.displayName || null,
     discriminator: opts.discriminator || null,
     avatar: opts.avatar || null
@@ -969,7 +1209,6 @@ async function joinGiveaway(opts) {
   };
 }
 
-// Pilih winners dari snapshot peserta
 async function endGiveawayAndGenerateKeys(opts) {
   const kvClient = opts.kvClient || defaultKv;
   const logger   = opts.logger || console;
@@ -1026,7 +1265,10 @@ async function endGiveawayAndGenerateKeys(opts) {
 
   for (let i = participantsIds.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
-    [participantsIds[i], participantsIds[j]] = [participantsIds[j], participantsIds[i]];
+    [participantsIds[i], participantsIds[j]] = [
+      participantsIds[j],
+      participantsIds[i]
+    ];
   }
 
   const selectedIds = participantsIds.slice(0, pickCount);
@@ -1078,9 +1320,9 @@ async function deleteGiveawayById(opts) {
   }
 
   const giveaways = await loadGiveaways(kvClient, logger);
-  const before = giveaways.length;
-  const filtered = giveaways.filter((g) => !g || g.id !== giveawayId);
-  const removed = before - filtered.length;
+  const before    = giveaways.length;
+  const filtered  = giveaways.filter((g) => !g || g.id !== giveawayId);
+  const removed   = before - filtered.length;
 
   await saveGiveaways(kvClient, filtered);
 
@@ -1102,79 +1344,108 @@ function registerDiscordBulkDeleteRoutes(app, options = {}) {
   const logger         = options.logger || console;
 
   if (!app) {
-    throw new Error("[serverv3] registerDiscordBulkDeleteRoutes: app tidak terdefinisi");
+    throw new Error(
+      "[serverv3] registerDiscordBulkDeleteRoutes: app tidak terdefinisi"
+    );
   }
 
-  // Bulk delete semua data user Discord
-  app.post("/admin/discord/bulk-delete-users", requireAdmin, async (req, res) => {
-    try {
-      let discordIds =
-        req.body.discordIds ||
-        req.body["discordIds[]"] ||
-        req.body.selectedDiscordIds ||
-        req.body["selectedDiscordIds[]"] ||
-        req.body.userIds ||
-        req.body["userIds[]"] ||
-        [];
+  // Bulk delete semua data user Discord (keys, exec, profile)
+  app.post(
+    "/admin/discord/bulk-delete-users",
+    requireAdmin,
+    async (req, res) => {
+      try {
+        let discordIds =
+          req.body.discordIds ||
+          req.body["discordIds[]"] ||
+          req.body.selectedDiscordIds ||
+          req.body["selectedDiscordIds[]"] ||
+          req.body.userIds ||
+          req.body["userIds[]"] ||
+          [];
 
-      logger.log("[serverv3] bulk-delete-users raw body:", req.body);
-      logger.log("[serverv3] bulk-delete-users raw discordIds:", discordIds);
-
-      if (!Array.isArray(discordIds)) {
-        discordIds = [discordIds];
-      }
-
-      const normalized = Array.from(
-        new Set(
+        logger.log("[serverv3] bulk-delete-users raw body:", req.body);
+        logger.log(
+          "[serverv3] bulk-delete-users raw discordIds:",
           discordIds
-            .map((id) => String(id || "").trim())
-            .filter((id) => !!id)
-        )
-      );
+        );
 
-      logger.log("[serverv3] bulk-delete-users normalized IDs:", normalized);
-
-      if (normalized.length === 0) {
-        return res.redirect("/admin/discord?bulkDelete=0&msg=NoUserSelected");
-      }
-
-      const results = [];
-      for (const id of normalized) {
-        try {
-          const result = await deleteDiscordUserData({
-            discordId: id,
-            kvClient,
-            logger
-          });
-          results.push(result);
-        } catch (errInner) {
-          logger.error("[serverv3] Error deleteDiscordUserData untuk", id, errInner);
+        if (!Array.isArray(discordIds)) {
+          discordIds = [discordIds];
         }
+
+        const normalized = Array.from(
+          new Set(
+            discordIds
+              .map((id) => String(id || "").trim())
+              .filter((id) => !!id)
+          )
+        );
+
+        logger.log(
+          "[serverv3] bulk-delete-users normalized IDs:",
+          normalized
+        );
+
+        if (normalized.length === 0) {
+          return res.redirect(
+            "/admin/discord?bulkDelete=0&msg=NoUserSelected"
+          );
+        }
+
+        const results = [];
+        for (const id of normalized) {
+          try {
+            const result = await deleteDiscordUserData({
+              discordId: id,
+              kvClient,
+              logger
+            });
+            results.push(result);
+          } catch (errInner) {
+            logger.error(
+              "[serverv3] Error deleteDiscordUserData untuk",
+              id,
+              errInner
+            );
+          }
+        }
+
+        const totalUsers   = results.length;
+        const totalKeys    = results.reduce(
+          (acc, r) => acc + (r.removedKeys || 0),
+          0
+        );
+        const totalExec    = results.reduce(
+          (acc, r) => acc + (r.removedExecEntries || 0),
+          0
+        );
+        const totalProfile = results.reduce(
+          (acc, r) => acc + (r.removedProfile ? 1 : 0),
+          0
+        );
+
+        logger.log(
+          `[serverv3] Bulk delete selesai. Users=${totalUsers}, Keys=${totalKeys}, ExecEntries=${totalExec}, ProfilesRemoved=${totalProfile}`
+        );
+
+        const query =
+          `bulkDelete=${totalUsers}` +
+          `&bulkDeleteKeys=${totalKeys}` +
+          `&bulkDeleteExec=${totalExec}` +
+          `&bulkDeleteProfiles=${totalProfile}`;
+
+        return res.redirect("/admin/discord?" + query);
+      } catch (err) {
+        logger.error("[serverv3] bulk-delete-users error:", err);
+        return res
+          .status(500)
+          .send(
+            "Error while bulk deleting Discord users. Check server logs."
+          );
       }
-
-      const totalUsers   = results.length;
-      const totalKeys    = results.reduce((acc, r) => acc + (r.removedKeys || 0), 0);
-      const totalExec    = results.reduce((acc, r) => acc + (r.removedExecEntries || 0), 0);
-      const totalProfile = results.reduce((acc, r) => acc + (r.removedProfile ? 1 : 0), 0);
-
-      logger.log(
-        `[serverv3] Bulk delete selesai. Users=${totalUsers}, Keys=${totalKeys}, ExecEntries=${totalExec}, ProfilesRemoved=${totalProfile}`
-      );
-
-      const query =
-        `bulkDelete=${totalUsers}` +
-        `&bulkDeleteKeys=${totalKeys}` +
-        `&bulkDeleteExec=${totalExec}` +
-        `&bulkDeleteProfiles=${totalProfile}`;
-
-      return res.redirect("/admin/discord?" + query);
-    } catch (err) {
-      logger.error("[serverv3] bulk-delete-users error:", err);
-      return res
-        .status(500)
-        .send("Error while bulk deleting Discord users. Check server logs.");
     }
-  });
+  );
 
   // ========================================================================
   // ADMIN CLEANUP PROFILES (scan semua profile, hapus per key)
@@ -1190,11 +1461,7 @@ function registerDiscordBulkDeleteRoutes(app, options = {}) {
       const indexUpdated = req.query.indexUpdated || null;
       const msg          = req.query.msg || null;
 
-      // Scan semua profile dari KV/Upstash
-      const scanResult = await cleanupProfiles.scanAllProfiles({
-        kvClient,
-        logger
-      });
+      const scanResult = await scanAllProfiles({ logger });
 
       let profiles        = scanResult.profiles || [];
       const indexCount    = scanResult.indexCount || 0;
@@ -1263,10 +1530,9 @@ function registerDiscordBulkDeleteRoutes(app, options = {}) {
         return res.redirect("/admin/cleanup?deleted=0&msg=NoKeySelected");
       }
 
-      const result = await cleanupProfiles.deleteProfilesByKeys({
-        kvClient,
-        logger,
-        keys
+      const result = await deleteProfilesByKeys({
+        keys,
+        logger
       });
 
       const params = new URLSearchParams();
@@ -1315,24 +1581,33 @@ function registerDiscordBulkDeleteRoutes(app, options = {}) {
   });
 
   // ADMIN: delete giveaway dari database
-  app.post("/admin/discord/giveaway/delete/:id", requireAdmin, async (req, res) => {
-    try {
-      const id = String(req.params.id || "").trim();
-      const result = await deleteGiveawayById({
-        kvClient,
-        logger,
-        giveawayId: id
-      });
+  app.post(
+    "/admin/discord/giveaway/delete/:id",
+    requireAdmin,
+    async (req, res) => {
+      try {
+        const id = String(req.params.id || "").trim();
+        const result = await deleteGiveawayById({
+          kvClient,
+          logger,
+          giveawayId: id
+        });
 
-      const redirectTo = `/summary/ga/${encodeURIComponent(id)}?deleted=${result.removed}`;
-      return res.redirect(redirectTo);
-    } catch (err) {
-      logger.error("[serverv3] /admin/discord/giveaway/delete error:", err);
-      return res
-        .status(500)
-        .send("Error while deleting giveaway. Check server logs.");
+        const redirectTo = `/summary/ga/${encodeURIComponent(
+          id
+        )}?deleted=${result.removed}`;
+        return res.redirect(redirectTo);
+      } catch (err) {
+        logger.error(
+          "[serverv3] /admin/discord/giveaway/delete error:",
+          err
+        );
+        return res
+          .status(500)
+          .send("Error while deleting giveaway. Check server logs.");
+      }
     }
-  });
+  );
 
   // API - create giveaway
   app.post("/api/bot/giveaway/create", requireBotAuth, async (req, res) => {
@@ -1527,5 +1802,9 @@ module.exports = {
   joinGiveaway,
   endGiveawayAndGenerateKeys,
   deleteGiveawayById,
-  SUMMARY_BASE_URL
+  SUMMARY_BASE_URL,
+  // optional: ekspor helper cleanup kalau mau dipakai di tempat lain
+  scanAllProfiles,
+  deleteProfilesByKeys,
+  getRedisClient
 };
