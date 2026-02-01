@@ -9,6 +9,73 @@ const express = require('express');
 const cookieSession = require('cookie-session');
 const multer = require('multer');
 
+// ======================================================
+// Simple fetch polyfill (untuk Node < 18, tanpa dependency)
+// ======================================================
+let fetchFn = global.fetch;
+
+if (!fetchFn) {
+  const https = require('https');
+  const http = require('http');
+
+  fetchFn = function simpleFetch(url, options = {}) {
+    return new Promise((resolve, reject) => {
+      try {
+        const parsedUrl = new URL(url);
+        const lib = parsedUrl.protocol === 'https:' ? https : http;
+
+        const reqOptions = {
+          method: options.method || 'GET',
+          headers: options.headers || {},
+          hostname: parsedUrl.hostname,
+          port:
+            parsedUrl.port ||
+            (parsedUrl.protocol === 'https:' ? 443 : 80),
+          path: parsedUrl.pathname + (parsedUrl.search || '')
+        };
+
+        const req = lib.request(reqOptions, (res) => {
+          let data = '';
+          res.on('data', (chunk) => {
+            data += chunk;
+          });
+          res.on('end', () => {
+            const status = res.statusCode || 0;
+            resolve({
+              ok: status >= 200 && status < 300,
+              status,
+              text: async () => data,
+              json: async () => {
+                try {
+                  return JSON.parse(data);
+                } catch (e) {
+                  throw new Error('Invalid JSON from ' + url);
+                }
+              }
+            });
+          });
+        });
+
+        req.on('error', reject);
+
+        if (options.body) {
+          req.write(options.body);
+        }
+
+        req.end();
+      } catch (err) {
+        reject(err);
+      }
+    });
+  };
+
+  global.fetch = fetchFn;
+}
+
+const fetch = fetchFn;
+
+// ======================================================
+
 const app = express();
 const PORT = process.env.PORT || 3000;
 const PROCESS_START_TIME = Date.now();
@@ -51,7 +118,7 @@ const KV_TOKEN = process.env.KV_REST_API_TOKEN;
 const hasKV = !!(KV_URL && KV_TOKEN);
 
 async function kvRequest(pathPart) {
-  if (!hasKV || typeof fetch === 'undefined') return null;
+  if (!hasKV) return null;
 
   const url = `${KV_URL}/${pathPart}`;
   try {
@@ -2318,7 +2385,9 @@ app.get('/admin/search/user', requireAdmin, async (req, res) => {
 
     if (/^\d+$/.test(q)) {
       try {
-        const resp = await fetch(`https://users.roblox.com/v1/users/${q}`);
+        const resp = await fetch(
+          `https://users.roblox.com/v1/users/${q}`
+        );
         if (!resp.ok) {
           throw new Error(`Roblox users API error: ${resp.status}`);
         }
@@ -2336,14 +2405,17 @@ app.get('/admin/search/user', requireAdmin, async (req, res) => {
       }
     } else {
       try {
-        const resp = await fetch('https://users.roblox.com/v1/usernames/users', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            usernames: [q],
-            excludeBannedUsers: false
-          })
-        });
+        const resp = await fetch(
+          'https://users.roblox.com/v1/usernames/users',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              usernames: [q],
+              excludeBannedUsers: false
+            })
+          }
+        );
 
         if (!resp.ok) {
           throw new Error(`Roblox usernames API error: ${resp.status}`);
@@ -3498,6 +3570,23 @@ app.get('/:rawId.raw', async (req, res, next) => {
     console.error('Failed to serve raw link:', err);
     return res.status(500).send('Server error (raw).');
   }
+});
+
+// ======================================================
+// Global error handler (log semua error tak tertangani)
+// ======================================================
+
+app.use((err, req, res, next) => {
+  console.error(
+    '[GLOBAL ERROR]',
+    req.method,
+    req.originalUrl,
+    err && err.stack ? err.stack : err
+  );
+  if (res.headersSent) {
+    return next(err);
+  }
+  res.status(500).send('Internal server error.');
 });
 
 // ======================================================
