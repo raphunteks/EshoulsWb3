@@ -1383,7 +1383,7 @@ app.get('/api/script/:id', async (req, res) => {
   const scripts = await loadScripts();
   const script = scripts.find((s) => s.id === scriptId);
 
-  const loaderSnippet = `loadstring(game:HttpGet("https://exc-webs.vercel.app/api/script/${scriptId}", true))()`;
+  const loaderSnippet = `loadstring(game:HttpGet("https://exchubpaid.vercel.app/api/script/${scriptId}", true))()`;
 
   if (!script) {
     return res.status(404).render('api-404', {
