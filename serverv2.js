@@ -14,7 +14,7 @@ try {
 }
 
 function resolveExHubApiBase() {
-  const SITE_BASE = process.env.EXHUB_SITE_BASE || "https://exc-webs.vercel.app";
+  const SITE_BASE = process.env.EXHUB_SITE_BASE || "https://exchubpaid.vercel.app";
   let base = process.env.EXHUB_API_BASE;
   if (!base) {
     base = new URL("/api/", SITE_BASE).toString();
@@ -27,7 +27,7 @@ function resolveDiscordRedirectUri() {
   if (process.env.DISCORD_REDIRECT_URI) {
     return process.env.DISCORD_REDIRECT_URI;
   }
-  const SITE_BASE = process.env.EXHUB_SITE_BASE || "https://exc-webs.vercel.app";
+  const SITE_BASE = process.env.EXHUB_SITE_BASE || "https://exchubpaid.vercel.app";
   const cleanBase = SITE_BASE.replace(/\/+$/, "");
   if (process.env.NODE_ENV === "production") {
     return `${cleanBase}/auth/discord/callback`;
