@@ -19,7 +19,7 @@ try {
 // Base URL untuk summary giveaway web.
 // Disarankan ENV: SUMMARY_BASE_URL=https://exc-webs.vercel.app/summary
 const SUMMARY_BASE_URL = (
-  process.env.SUMMARY_BASE_URL || "https://exc-webs.vercel.app/summary"
+  process.env.SUMMARY_BASE_URL || "https://exchubpaid.vercel.app/summary"
 ).replace(/\/+$/, "");
 
 const DATA_DIR = path.join(__dirname, "data");
