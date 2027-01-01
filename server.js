@@ -190,8 +190,110 @@ function getClientIp(req) {
 }
 
 function isRobloxUserAgent(req) {
-  const ua = (req.headers['user-agent'] || '').toLowerCase();
-  return ua.includes('roblox');
+  const ua = String((req.headers && req.headers['user-agent']) || '').toLowerCase();
+  if (!ua) return false;
+
+  // Reject browsers, headless tools, CLI scrapers & AI agentic fetchers
+  if (
+    req.headers['sec-fetch-mode'] ||
+    req.headers['sec-fetch-dest'] ||
+    req.headers['sec-ch-ua']
+  ) {
+    return false;
+  }
+  const accept = String(req.headers['accept'] || '').toLowerCase();
+  if (accept.includes('text/html')) return false;
+
+  const blocked = [
+    'curl', 'wget', 'python', 'node', 'undici', 'axios', 'got/',
+    'go-http-client', 'postman', 'insomnia', 'httpie', 'scrapy',
+    'playwright', 'puppeteer', 'headless', 'selenium', 'phantom',
+    'mozilla/5.0', 'chrome/', 'safari/', 'firefox/', 'edge/',
+    'openai', 'anthropic', 'claude', 'gptbot', 'bot/', 'spider', 'crawler'
+  ];
+  for (const b of blocked) {
+    if (ua.includes(b)) return false;
+  }
+
+  const allowed = [
+    'roblox', 'synapse', 'krnl', 'fluxus', 'delta', 'codex',
+    'hydrogen', 'arceus', 'xeno', 'wave', 'solara', 'swift',
+    'potassium', 'vegax', 'awp'
+  ];
+  for (const a of allowed) {
+    if (ua.includes(a)) return true;
+  }
+  return false;
+}
+
+// Per-IP sliding-window rate limiter (anti scraping / brute force)
+const loaderRateMap = new Map();
+function checkLoaderRateLimit(req, maxPerMin = 30) {
+  const ip = getClientIp(req);
+  const now = Date.now();
+  let rec = loaderRateMap.get(ip);
+  if (!rec || now - rec.start > 60000) {
+    rec = { start: now, count: 1 };
+    loaderRateMap.set(ip, rec);
+    return true;
+  }
+  rec.count += 1;
+  if (loaderRateMap.size > 5000) {
+    for (const [k, v] of loaderRateMap) {
+      if (now - v.start > 60000) loaderRateMap.delete(k);
+    }
+  }
+  return rec.count <= maxPerMin;
+}
+
+// 2-Step HMAC Handshake Token (anti static GET / curl / AI agentic scraper)
+const HANDSHAKE_SECRET =
+  process.env.LOADER_HANDSHAKE_SECRET ||
+  process.env.LOADER_KEY ||
+  process.env.SESSION_SECRET ||
+  'exhub-handshake-v2';
+const usedHandshakeNonces = new Map();
+
+function signHandshakeToken(scriptId, ip) {
+  const exp = Math.floor(Date.now() / 1000) + 25; // 25s TTL
+  const nonce = crypto.randomBytes(8).toString('hex');
+  const payload = `${scriptId}.${exp}.${nonce}`;
+  const sig = crypto
+    .createHmac('sha256', HANDSHAKE_SECRET)
+    .update(`${payload}.${ip}`)
+    .digest('hex')
+    .slice(0, 24);
+  return `${payload}.${sig}`;
+}
+
+function verifyHandshakeToken(token, expectedScriptId, ip) {
+  if (!token || typeof token !== 'string') return false;
+  const parts = token.split('.');
+  if (parts.length !== 4) return false;
+  const [sid, expStr, nonce, sig] = parts;
+  if (sid !== expectedScriptId) return false;
+  const exp = parseInt(expStr, 10);
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!exp || nowSec > exp || exp - nowSec > 40) return false;
+  if (usedHandshakeNonces.has(nonce)) return false;
+
+  const expectedSig = crypto
+    .createHmac('sha256', HANDSHAKE_SECRET)
+    .update(`${sid}.${expStr}.${nonce}.${ip}`)
+    .digest('hex')
+    .slice(0, 24);
+
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expectedSig);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
+
+  usedHandshakeNonces.set(nonce, nowSec + 30);
+  if (usedHandshakeNonces.size > 5000) {
+    for (const [k, v] of usedHandshakeNonces) {
+      if (nowSec > v) usedHandshakeNonces.delete(k);
+    }
+  }
+  return true;
 }
 
 function safeScriptFileName(id) {
@@ -1343,7 +1445,16 @@ function getRequestBaseUrl(req) {
 
 app.use((req, res, next) => {
   res.locals.siteBaseUrl = getRequestBaseUrl(req);
+  if (req.path === '/exhub' || req.path.startsWith('/api/') || req.path.endsWith('.raw')) {
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  }
   next();
+});
+
+app.get('/robots.txt', (req, res) => {
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.send('User-agent: *\nDisallow: /exhub\nDisallow: /api/\nDisallow: /admin\nDisallow: /*.raw\n');
 });
 
 // body parser
@@ -1454,6 +1565,10 @@ async function serveScriptLoader(req, res, scriptIdParam) {
     });
   }
 
+  if (!checkLoaderRateLimit(req, 30)) {
+    return res.status(429).send('Too many requests.');
+  }
+
   const expectedKey = process.env.LOADER_KEY;
   const loaderKey = req.headers['x-loader-key'];
 
@@ -1466,6 +1581,42 @@ async function serveScriptLoader(req, res, scriptIdParam) {
       loaderSnippet,
       reason: 'forbidden'
     });
+  }
+
+  // 2-Step Runtime Handshake (anti static curl/bot/AI GET):
+  // Step 1 without ?t returns tiny Luau stub verifying real Roblox runtime (PlaceId + LocalPlayer.UserId)
+  // Step 2 with ?t=<hmac>&p=<placeId>&u=<userId> verifies signature, 25s TTL, IP & single-use nonce
+  if (!hasValidHeader) {
+    const clientIp = getClientIp(req);
+    const tok = (req.query && req.query.t) ? String(req.query.t).trim() : '';
+    const pid = (req.query && req.query.p) ? parseInt(String(req.query.p), 10) : 0;
+    const uid = (req.query && req.query.u) ? parseInt(String(req.query.u), 10) : 0;
+
+    if (!tok) {
+      const signed = signHandshakeToken(script.id, clientIp);
+      const step2Path = scriptIdParam
+        ? `/api/script/${encodeURIComponent(script.id)}`
+        : '/exhub';
+      const bootstrapLua = [
+        'if not game or not game.PlaceId then return end',
+        'if not game:IsLoaded() then game.Loaded:Wait() end',
+        'local lp = game:GetService("Players").LocalPlayer',
+        'local uid = lp and lp.UserId or 0',
+        `local u = "${baseUrl}${step2Path}?t=${signed}&p=" .. tostring(game.PlaceId) .. "&u=" .. tostring(uid)`,
+        'local fn, err = loadstring(game:HttpGet(u, true))',
+        'if fn then fn() else warn("[ExHub] Loader error:", err) end'
+      ].join('\n');
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      return res.send(bootstrapLua);
+    }
+
+    if (!verifyHandshakeToken(tok, script.id, clientIp) || !pid || pid <= 0 || !uid || uid <= 0) {
+      return res.status(403).render('api-404', {
+        scriptId: script.id,
+        loaderSnippet,
+        reason: 'forbidden'
+      });
+    }
   }
 
   try {
@@ -3248,6 +3399,18 @@ app.get('/:rawId.raw', async (req, res, next) => {
   try {
     const rawId = (req.params.rawId || '').trim();
     if (!rawId) return next();
+
+    if (!checkLoaderRateLimit(req, 30)) {
+      return res.status(429).send('Too many requests.');
+    }
+
+    const expectedKey = process.env.LOADER_KEY;
+    const loaderKey = req.headers['x-loader-key'];
+    const isAdmin = !!(req.session && req.session.isAdmin);
+    const hasValidHeader = !!(expectedKey && loaderKey === expectedKey);
+    if (!isAdmin && !hasValidHeader && !isRobloxUserAgent(req)) {
+      return res.status(403).send('Forbidden: Roblox executor required.');
+    }
 
     const rawFiles = await loadRawFiles();
     const fileMeta = rawFiles.find((f) => f.id === rawId);
