@@ -1,15 +1,15 @@
 [
   {
-    "id": "spear-fishing",
-    "name": "Spear Fishing PRO++",
-    "gameName": "Spear Fishing Farming",
-    "version": "v1.0.0b",
-    "isFree": true,
+    "id": "exhub",
+    "name": "ExHub Panel V1.6 [BETA]",
+    "gameName": "All-in-One Roblox Hub (23+ Games)",
+    "version": "v1.6 [BETA]",
+    "isFree": false,
     "status": "working",
     "uses": 0,
     "users": 0,
     "thumbnail": "/img/spear-fishing-thumb.jpg",
-    "shortDescription": "Auto farm harpoon, basket & bait.",
-    "scriptFile": "spear_fishing.lua"
+    "shortDescription": "Universal ExHub Paid Loader (Simulator Bos Kost v5.0, Indo Ocean, Spear Fishing, & 20+ more).",
+    "scriptFile": "loader.lua"
   }
 ]

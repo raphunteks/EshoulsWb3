@@ -1542,11 +1542,11 @@ async function serveScriptLoader(req, res, scriptIdParam) {
   const preferredId =
     scriptIdParam ||
     (process.env.DEFAULT_EXHUB_SCRIPT_ID || '').trim() ||
-    'spear-fishing';
+    'exhub';
 
   let script = scripts.find((s) => s.id === preferredId);
-  if (!script && !scriptIdParam && scripts.length > 0) {
-    script = scripts.find((s) => s.status !== 'down') || scripts[0];
+  if (!script && (!scriptIdParam || scriptIdParam === 'spear-fishing' || scriptIdParam === 'exhub') && scripts.length > 0) {
+    script = scripts.find((s) => s.id === 'exhub') || scripts.find((s) => s.status !== 'down') || scripts[0];
   }
 
   const displayId = (script && script.id) || preferredId || 'exhub';
