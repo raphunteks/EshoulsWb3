@@ -1511,10 +1511,13 @@ async function resetFreeKeyHwid(token) {
 
 function mountDiscordOAuth(app) {
   const DISCORD_CLIENT_ID =
-    (process.env.DISCORD_CLIENT_ID || process.env.CLIENT_ID || "").trim() ||
-    null;
+    (process.env.DISCORD_CLIENT_ID || process.env.CLIENT_ID || "")
+      .trim()
+      .replace(/^["']|["']$/g, "") || null;
   const DISCORD_CLIENT_SECRET =
-    (process.env.DISCORD_CLIENT_SECRET || "").trim() || null;
+    (process.env.DISCORD_CLIENT_SECRET || process.env.CLIENT_SECRET || "")
+      .trim()
+      .replace(/^["']|["']$/g, "") || null;
   const DISCORD_REDIRECT_URI = resolveDiscordRedirectUri();
   const EXHUB_API_BASE = resolveExHubApiBase();
 
@@ -3589,7 +3592,10 @@ function mountDiscordOAuth(app) {
     try {
       const tokenRes = await fetch("https://discord.com/api/oauth2/token", {
         method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          "User-Agent": "DiscordBot (https://exchubp.vercel.app, 1.0)",
+        },
         body: new URLSearchParams({
           client_id: DISCORD_CLIENT_ID,
           client_secret: DISCORD_CLIENT_SECRET,
@@ -3606,7 +3612,14 @@ function mountDiscordOAuth(app) {
           tokenRes.status,
           tokenText.slice(0, 200)
         );
-        return res.redirect("/discord-login?error=token");
+        let reason = String(tokenRes.status);
+        try {
+          const parsedErr = JSON.parse(tokenText);
+          if (parsedErr && parsedErr.error) reason = String(parsedErr.error);
+        } catch {}
+        return res.redirect(
+          `/discord-login?error=token&reason=${encodeURIComponent(reason)}`
+        );
       }
 
       let tokenData;
