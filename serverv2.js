@@ -23,7 +23,22 @@ function resolveExHubApiBase() {
   return base;
 }
 
-function resolveDiscordRedirectUri() {
+function resolveDiscordRedirectUri(req) {
+  if (req) {
+    const xfHost = req.headers && req.headers["x-forwarded-host"];
+    const rawHost = Array.isArray(xfHost)
+      ? xfHost[0]
+      : xfHost || (typeof req.get === "function" ? req.get("host") : "");
+    const host = String(rawHost || "").split(",")[0].trim();
+    if (host) {
+      const xfProto = req.headers && req.headers["x-forwarded-proto"];
+      const rawProto = Array.isArray(xfProto)
+        ? xfProto[0]
+        : xfProto || req.protocol || "https";
+      const proto = String(rawProto || "https").split(",")[0].trim();
+      return `${proto}://${host}/auth/discord/callback`;
+    }
+  }
   if (process.env.DISCORD_REDIRECT_URI) {
     return process.env.DISCORD_REDIRECT_URI;
   }
@@ -1570,12 +1585,12 @@ function mountDiscordOAuth(app) {
     next();
   });
 
-  function makeDiscordAuthUrl(state) {
+  function makeDiscordAuthUrl(state, redirectUri) {
     const params = new URLSearchParams({
       client_id: DISCORD_CLIENT_ID,
       response_type: "code",
       scope: "identify guilds.join email guilds",
-      redirect_uri: DISCORD_REDIRECT_URI,
+      redirect_uri: redirectUri || DISCORD_REDIRECT_URI,
       state,
       prompt: "consent",
     });
@@ -3539,10 +3554,12 @@ function mountDiscordOAuth(app) {
 
   app.get("/auth/discord", (req, res) => {
     const state = crypto.randomBytes(16).toString("hex");
+    const redirectUri = resolveDiscordRedirectUri(req);
     if (req.session) {
       req.session.oauthState = state;
+      req.session.oauthRedirectUri = redirectUri;
     }
-    const url = makeDiscordAuthUrl(state);
+    const url = makeDiscordAuthUrl(state, redirectUri);
     res.redirect(url);
   });
 
@@ -3563,7 +3580,11 @@ function mountDiscordOAuth(app) {
       return res.redirect("/discord-login?error=state");
     }
 
+    const redirectUri =
+      (req.session && req.session.oauthRedirectUri) ||
+      resolveDiscordRedirectUri(req);
     req.session.oauthState = null;
+    req.session.oauthRedirectUri = null;
 
     try {
       const tokenRes = await fetch("https://discord.com/api/oauth2/token", {
@@ -3574,7 +3595,7 @@ function mountDiscordOAuth(app) {
           client_secret: DISCORD_CLIENT_SECRET,
           grant_type: "authorization_code",
           code,
-          redirect_uri: DISCORD_REDIRECT_URI,
+          redirect_uri: redirectUri,
         }),
       });
 
