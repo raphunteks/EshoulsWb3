@@ -1317,9 +1317,34 @@ async function buildWebKeysAdminData() {
 // Express setup
 // ======================================================
 
+app.set('trust proxy', 1);
 app.set('view engine', 'ejs');
 app.set('views', path.join(__dirname, 'views'));
 app.use(express.static(path.join(__dirname, 'public')));
+
+function getRequestBaseUrl(req) {
+  if (req) {
+    const xfHost = req.headers && req.headers['x-forwarded-host'];
+    const rawHost = Array.isArray(xfHost)
+      ? xfHost[0]
+      : xfHost || (typeof req.get === 'function' ? req.get('host') : '');
+    const host = String(rawHost || '').split(',')[0].trim();
+    if (host) {
+      const xfProto = req.headers && req.headers['x-forwarded-proto'];
+      const rawProto = Array.isArray(xfProto)
+        ? xfProto[0]
+        : xfProto || req.protocol || 'https';
+      const proto = String(rawProto || 'https').split(',')[0].trim();
+      return `${proto}://${host}`.replace(/\/+$/, '');
+    }
+  }
+  return (process.env.EXHUB_SITE_BASE || 'https://exchubp.vercel.app').replace(/\/+$/, '');
+}
+
+app.use((req, res, next) => {
+  res.locals.siteBaseUrl = getRequestBaseUrl(req);
+  next();
+});
 
 // body parser
 app.use(bodyParser.urlencoded({ extended: true }));
@@ -1339,6 +1364,24 @@ function requireAdmin(req, res, next) {
   return res.redirect('/admin/login');
 }
 
+function requireBotAuth(req, res, next) {
+  if (req.session && req.session.isAdmin) return next();
+  const expected = (process.env.BOT_API_TOKEN || process.env.EXHUB_BOT_TOKEN || '').trim();
+  if (!expected) {
+    return res.status(503).json({ ok: false, error: 'BOT_AUTH_NOT_CONFIGURED' });
+  }
+  const headerToken = (req.headers['x-exhub-bot-token'] || '').toString().trim();
+  const authHeader = (req.headers['authorization'] || '').toString().trim();
+  const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
+    ? authHeader.slice(7).trim()
+    : '';
+  const provided = headerToken || bearerToken;
+  if (provided && provided === expected) {
+    return next();
+  }
+  return res.status(401).json({ ok: false, error: 'UNAUTHORIZED' });
+}
+
 // ======================================================
 // Mount serverv3 routes (Discord bulk delete by discordId)
 // ======================================================
@@ -1348,6 +1391,7 @@ if (registerDiscordBulkDeleteRoutes) {
     registerDiscordBulkDeleteRoutes(app, {
       kv: kvClientAdapter,
       requireAdmin,
+      requireBotAuth,
       logger: console
     });
     console.log('[server] serverv3 Discord bulk-delete routes mounted.');
@@ -1375,19 +1419,28 @@ app.get('/scripts', async (req, res) => {
 });
 
 // ======================================================
-// Loader API (/api/script/:id)
+// Loader API (/exhub & /api/script/:id)
 // ======================================================
 
-app.get('/api/script/:id', async (req, res) => {
-  const scriptId = req.params.id;
+async function serveScriptLoader(req, res, scriptIdParam) {
+  const baseUrl = getRequestBaseUrl(req);
   const scripts = await loadScripts();
-  const script = scripts.find((s) => s.id === scriptId);
+  const preferredId =
+    scriptIdParam ||
+    (process.env.DEFAULT_EXHUB_SCRIPT_ID || '').trim() ||
+    'spear-fishing';
 
-  const loaderSnippet = `loadstring(game:HttpGet("https://exchubpaid.vercel.app/api/script/${scriptId}", true))()`;
+  let script = scripts.find((s) => s.id === preferredId);
+  if (!script && !scriptIdParam && scripts.length > 0) {
+    script = scripts.find((s) => s.status !== 'down') || scripts[0];
+  }
+
+  const displayId = (script && script.id) || preferredId || 'exhub';
+  const loaderSnippet = `loadstring(game:HttpGet("${baseUrl}/exhub", true))()`;
 
   if (!script) {
     return res.status(404).render('api-404', {
-      scriptId,
+      scriptId: displayId,
       loaderSnippet,
       reason: 'not_found'
     });
@@ -1434,9 +1487,17 @@ app.get('/api/script/:id', async (req, res) => {
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     return res.send(content);
   } catch (err) {
-    console.error('Failed to serve /api/script:', err);
+    console.error('Failed to serve loader script:', err);
     return res.status(500).send('Server error.');
   }
+}
+
+app.get('/exhub', async (req, res) => {
+  return serveScriptLoader(req, res, null);
+});
+
+app.get('/api/script/:id', async (req, res) => {
+  return serveScriptLoader(req, res, req.params.id);
 });
 
 // ======================================================
@@ -1792,7 +1853,7 @@ app.post('/api/exec', async (req, res) => {
   }
 });
 
-app.get('/api/exec', async (req, res) => {
+app.get('/api/exec', requireBotAuth, async (req, res) => {
   try {
     const execUsers = await loadExecUsers();
     return res.json({ data: execUsers });

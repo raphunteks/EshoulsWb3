@@ -74,7 +74,7 @@
           <li>Tidak perlu login / data pribadi</li>
         </ul>
         <a
-          href="https://exc-webs.vercel.app/generatekey"
+          href="<%= siteBaseUrl %>/generatekey"
           target="_blank"
           rel="noopener noreferrer"
           class="btn-primary full"
@@ -253,7 +253,10 @@
 
     // --- Helper: cek ke Linkvertise API milikmu ---
     async function checkLinkvertise(token) {
-      const url = 'https://exc-webs.vercel.app/api/isValidate/' + encodeURIComponent(token);
+      const origin = (window && window.location && window.location.origin && window.location.origin.indexOf('http') === 0)
+        ? window.location.origin.replace(/\/+$/, '')
+        : '<%= siteBaseUrl %>';
+      const url = origin + '/api/isValidate/' + encodeURIComponent(token);
       const res = await fetch(url, { method: 'GET' });
 
       if (!res.ok) {

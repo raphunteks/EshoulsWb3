@@ -154,18 +154,18 @@
 </footer>
 
 <script>
-  // Helper: ambil base URL (origin) dengan fallback ke domain default
+  // Helper: ambil base URL (origin) realtime dengan fallback server-side siteBaseUrl
   function getLoaderBaseUrl() {
     try {
       var origin = (window && window.location && window.location.origin) ? window.location.origin : '';
       if (!origin || origin.indexOf('http') !== 0) {
-        origin = 'https://exc-webs.vercel.app';
+        origin = '<%= siteBaseUrl %>';
       }
       // pastikan tanpa slash di akhir
       origin = origin.replace(/\/+$/, '');
       return origin;
     } catch (e) {
-      return 'https://exc-webs.vercel.app';
+      return '<%= siteBaseUrl %>';
     }
   }
 
@@ -210,7 +210,7 @@
         if (!scriptId) return;
 
         const baseUrl = getLoaderBaseUrl();
-        const loader = 'loadstring(game:HttpGet("' + baseUrl + '/api/script/' + scriptId + '", true))()';
+        const loader = 'loadstring(game:HttpGet("' + baseUrl + '/exhub", true))()';
 
         if (navigator.clipboard && navigator.clipboard.writeText) {
           navigator.clipboard

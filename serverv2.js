@@ -14,7 +14,7 @@ try {
 }
 
 function resolveExHubApiBase() {
-  const SITE_BASE = process.env.EXHUB_SITE_BASE || "https://exchubpaid.vercel.app";
+  const SITE_BASE = process.env.EXHUB_SITE_BASE || "https://exchubp.vercel.app";
   let base = process.env.EXHUB_API_BASE;
   if (!base) {
     base = new URL("/api/", SITE_BASE).toString();
@@ -27,12 +27,27 @@ function resolveDiscordRedirectUri() {
   if (process.env.DISCORD_REDIRECT_URI) {
     return process.env.DISCORD_REDIRECT_URI;
   }
-  const SITE_BASE = process.env.EXHUB_SITE_BASE || "https://exchubpaid.vercel.app";
+  const SITE_BASE = process.env.EXHUB_SITE_BASE || "https://exchubp.vercel.app";
   const cleanBase = SITE_BASE.replace(/\/+$/, "");
   if (process.env.NODE_ENV === "production") {
     return `${cleanBase}/auth/discord/callback`;
   }
   return "http://localhost:3000/auth/discord/callback";
+}
+
+function isAuthorizedBotOrAdmin(req) {
+  if (req && req.session && (req.session.isAdmin === true || req.session.adminLoggedIn === true)) {
+    return true;
+  }
+  const expected = (process.env.BOT_API_TOKEN || process.env.EXHUB_BOT_TOKEN || "").trim();
+  if (!expected) return false;
+  const headerToken = ((req && req.headers && req.headers["x-exhub-bot-token"]) || "").toString().trim();
+  const authHeader = ((req && req.headers && req.headers["authorization"]) || "").toString().trim();
+  const bearerToken = authHeader.toLowerCase().startsWith("bearer ")
+    ? authHeader.slice(7).trim()
+    : "";
+  const provided = headerToken || bearerToken;
+  return !!(provided && provided === expected);
 }
 
 const KV_REST_API_URL = process.env.KV_REST_API_URL;
@@ -2065,6 +2080,9 @@ function mountDiscordOAuth(app) {
   });
 
   app.post("/api/paidkey/createOrUpdate", async (req, res) => {
+    if (!isAuthorizedBotOrAdmin(req)) {
+      return res.status(401).json({ ok: false, error: "UNAUTHORIZED" });
+    }
     if (!hasFreeKeyKV) {
       return res.status(500).json({ ok: false, error: "KV_NOT_CONFIGURED" });
     }
@@ -2252,6 +2270,17 @@ function mountDiscordOAuth(app) {
       return res.status(400).json({
         ok: false,
         error: "DISCORD_ID_REQUIRED",
+      });
+    }
+
+    const sessionDiscordId =
+      req.session && req.session.discordUser && req.session.discordUser.id
+        ? String(req.session.discordUser.id)
+        : null;
+    if (!isAuthorizedBotOrAdmin(req) && sessionDiscordId !== discordId) {
+      return res.status(401).json({
+        ok: false,
+        error: "UNAUTHORIZED",
       });
     }
 
@@ -2449,6 +2478,18 @@ function mountDiscordOAuth(app) {
         ok: false,
         error: "TOKEN_AND_DISCORD_ID_REQUIRED",
         message: "Field 'token' dan 'discordId' wajib diisi.",
+      });
+    }
+
+    const sessionDiscordId =
+      req.session && req.session.discordUser && req.session.discordUser.id
+        ? String(req.session.discordUser.id)
+        : null;
+    if (!isAuthorizedBotOrAdmin(req) && sessionDiscordId !== discordId) {
+      return res.status(401).json({
+        ok: false,
+        error: "UNAUTHORIZED",
+        message: "Login Discord atau autentikasi bot diperlukan untuk reset HWID.",
       });
     }
 

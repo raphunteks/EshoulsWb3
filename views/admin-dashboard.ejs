@@ -1477,11 +1477,11 @@
                     <span class="field-hint">
                       Loader:
                       <code class="mono">
-loadstring(game:HttpGet("https://exc-webs.vercel.app/api/script/<%= script.id %>", true))()
+loadstring(game:HttpGet("<%= siteBaseUrl %>/exhub", true))()
                       </code>
                       <button type="button"
                               class="chip chip-copy"
-                              data-copy='loadstring(game:HttpGet("https://exc-webs.vercel.app/api/script/<%= script.id %>", true))()'>
+                              data-copy='loadstring(game:HttpGet("<%= siteBaseUrl %>/exhub", true))()'>
                         copy loader
                       </button>
                     </span>
@@ -1675,7 +1675,7 @@ loadstring(game:HttpGet("https://exc-webs.vercel.app/api/script/<%= script.id %>
               <input type="text" name="id" placeholder="indo-ocean-dev-raw" required />
               <span class="field-hint">
                 Akan menjadi link: <code>/[id].raw</code><br />
-                Contoh: <code id="raw-example-url">https://exc-webs.vercel.app/wakaka.raw</code> untuk ID <code>wakaka</code>.
+                Contoh: <code id="raw-example-url"><%= siteBaseUrl %>/wakaka.raw</code> untuk ID <code>wakaka</code>.
               </span>
             </label>
             <label>
@@ -1918,7 +1918,7 @@ loadstring(game:HttpGet("https://exc-webs.vercel.app/api/script/<%= script.id %>
     if (!exampleEl) return;
     var origin = (window && window.location && window.location.origin)
       ? window.location.origin
-      : 'https://exc-webs.vercel.app';
+      : '<%= siteBaseUrl %>';
     origin = origin.replace(/\/+$/, '');
     exampleEl.textContent = origin + '/wakaka.raw';
   })();

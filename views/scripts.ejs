@@ -90,11 +90,11 @@
             </div>
 
             <div class="script-actions">
-              <!-- Copy Loader: loader disesuaikan per-id script -->
+              <!-- Copy Loader: mengikuti domain realtime otomatis -->
               <button
                 class="btn-primary btn-small copy-loader-btn"
                 type="button"
-                data-loader='loadstring(game:HttpGet("https://exchubpaid.vercel.app/api/script/<%= script.id %>", true))()'
+                data-loader='loadstring(game:HttpGet("<%= siteBaseUrl %>/exhub", true))()'
               >
                 Copy Loader
               </button>

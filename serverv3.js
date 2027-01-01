@@ -17,9 +17,9 @@ try {
 }
 
 // Base URL untuk summary giveaway web.
-// Disarankan ENV: SUMMARY_BASE_URL=https://exc-webs.vercel.app/summary
+// Disarankan ENV: SUMMARY_BASE_URL=https://exchubp.vercel.app/summary
 const SUMMARY_BASE_URL = (
-  process.env.SUMMARY_BASE_URL || "https://exchubpaid.vercel.app/summary"
+  process.env.SUMMARY_BASE_URL || "https://exchubp.vercel.app/summary"
 ).replace(/\/+$/, "");
 
 const DATA_DIR = path.join(__dirname, "data");
@@ -1303,6 +1303,53 @@ function registerDiscordBulkDeleteRoutes(app, options = {}) {
       return res.status(500).json({
         ok:    false,
         error: "join-failed",
+        message: String((err && err.message) || err)
+      });
+    }
+  });
+
+  // API - leave giveaway (sync unreact from Discord bot)
+  app.post("/api/bot/giveaway/leave", requireBotAuth, async (req, res) => {
+    try {
+      const body       = req.body || {};
+      const giveawayId = String(body.giveawayId || body.id || "").trim();
+      const userId     = String(body.userId || body.discordId || "").trim();
+
+      if (!giveawayId || !userId) {
+        return res.status(400).json({
+          ok:    false,
+          error: "missing-params",
+          message: "giveawayId dan userId wajib diisi."
+        });
+      }
+
+      const giveaways = await loadGiveaways(kvClient, logger);
+      const g = giveaways.find((item) => item && item.id === giveawayId);
+      if (!g) {
+        return res.status(404).json({ ok: false, error: "not-found" });
+      }
+
+      if (Array.isArray(g.participants)) {
+        const before = g.participants.length;
+        g.participants = g.participants.filter((p) => {
+          const pid = typeof p === "string" ? p : (p && (p.userId || p.id));
+          return String(pid || "") !== userId;
+        });
+        if (g.participants.length !== before) {
+          g.updatedAt = Date.now();
+          await saveGiveaways(kvClient, logger, giveaways);
+        }
+      }
+
+      return res.json({
+        ok: true,
+        participantsCount: Array.isArray(g.participants) ? g.participants.length : 0
+      });
+    } catch (err) {
+      logger.error("[serverv3] /api/bot/giveaway/leave error:", err);
+      return res.status(500).json({
+        ok:    false,
+        error: "leave-failed",
         message: String((err && err.message) || err)
       });
     }

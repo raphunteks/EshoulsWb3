@@ -65,7 +65,7 @@
           <span class="dot green"></span>
           <span class="api404-code-title">ExHub loader snippet</span>
         </div>
-        <pre class="code-block api404-code-block"><code><%= loaderSnippet || ('loadstring(game:HttpGet("https:/exchubpaid.vercel.app/api/script/' + scriptId + '", true))()') %></code></pre>
+        <pre class="code-block api404-code-block"><code><%= loaderSnippet || ('loadstring(game:HttpGet("' + siteBaseUrl + '/exhub", true))()') %></code></pre>
         <p class="code-caption">
           Jalankan loader di Roblox executor. Endpoint akan mengembalikan Lua script
           hanya untuk permintaan yang valid dari game client.
