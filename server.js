@@ -193,7 +193,7 @@ function isRobloxUserAgent(req) {
   const ua = String((req.headers && req.headers['user-agent']) || '').toLowerCase();
   if (!ua) return false;
 
-  // Reject browsers, headless tools, CLI scrapers & AI agentic fetchers
+  // 1) Block real browsers (they always send Sec-Fetch-* or Accept: text/html)
   if (
     req.headers['sec-fetch-mode'] ||
     req.headers['sec-fetch-dest'] ||
@@ -204,19 +204,21 @@ function isRobloxUserAgent(req) {
   const accept = String(req.headers['accept'] || '').toLowerCase();
   if (accept.includes('text/html')) return false;
 
+  // 2) Block CLI / scraper / AI agentic UAs
   const blocked = [
     'curl', 'wget', 'python', 'node', 'undici', 'axios', 'got/',
     'go-http-client', 'postman', 'insomnia', 'httpie', 'scrapy',
     'playwright', 'puppeteer', 'headless', 'selenium', 'phantom',
-    'mozilla/5.0', 'chrome/', 'safari/', 'firefox/', 'edge/',
     'openai', 'anthropic', 'claude', 'gptbot', 'bot/', 'spider', 'crawler'
   ];
   for (const b of blocked) {
     if (ua.includes(b)) return false;
   }
 
+  // 3) Allow Roblox & Mobile/PC Executors (incl. Delta iOS/iPad CFNetwork, Android Dalvik/OkHttp, WinInet)
   const allowed = [
-    'roblox', 'synapse', 'krnl', 'fluxus', 'delta', 'codex',
+    'roblox', 'cfnetwork', 'darwin', 'dalvik', 'okhttp',
+    'synapse', 'krnl', 'fluxus', 'delta', 'codex',
     'hydrogen', 'arceus', 'xeno', 'wave', 'solara', 'swift',
     'potassium', 'vegax', 'awp'
   ];
@@ -254,19 +256,19 @@ const HANDSHAKE_SECRET =
   'exhub-handshake-v2';
 const usedHandshakeNonces = new Map();
 
-function signHandshakeToken(scriptId, ip) {
-  const exp = Math.floor(Date.now() / 1000) + 25; // 25s TTL
+function signHandshakeToken(scriptId) {
+  const exp = Math.floor(Date.now() / 1000) + 30; // 30s TTL
   const nonce = crypto.randomBytes(8).toString('hex');
   const payload = `${scriptId}.${exp}.${nonce}`;
   const sig = crypto
     .createHmac('sha256', HANDSHAKE_SECRET)
-    .update(`${payload}.${ip}`)
+    .update(payload)
     .digest('hex')
     .slice(0, 24);
   return `${payload}.${sig}`;
 }
 
-function verifyHandshakeToken(token, expectedScriptId, ip) {
+function verifyHandshakeToken(token, expectedScriptId) {
   if (!token || typeof token !== 'string') return false;
   const parts = token.split('.');
   if (parts.length !== 4) return false;
@@ -274,12 +276,12 @@ function verifyHandshakeToken(token, expectedScriptId, ip) {
   if (sid !== expectedScriptId) return false;
   const exp = parseInt(expStr, 10);
   const nowSec = Math.floor(Date.now() / 1000);
-  if (!exp || nowSec > exp || exp - nowSec > 40) return false;
+  if (!exp || nowSec > exp || exp - nowSec > 45) return false;
   if (usedHandshakeNonces.has(nonce)) return false;
 
   const expectedSig = crypto
     .createHmac('sha256', HANDSHAKE_SECRET)
-    .update(`${sid}.${expStr}.${nonce}.${ip}`)
+    .update(`${sid}.${expStr}.${nonce}`)
     .digest('hex')
     .slice(0, 24);
 
@@ -287,7 +289,7 @@ function verifyHandshakeToken(token, expectedScriptId, ip) {
   const b = Buffer.from(expectedSig);
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
 
-  usedHandshakeNonces.set(nonce, nowSec + 30);
+  usedHandshakeNonces.set(nonce, nowSec + 35);
   if (usedHandshakeNonces.size > 5000) {
     for (const [k, v] of usedHandshakeNonces) {
       if (nowSec > v) usedHandshakeNonces.delete(k);
@@ -1590,13 +1592,12 @@ async function serveScriptLoader(req, res, scriptIdParam) {
   // Step 1 without ?t returns tiny Luau stub verifying real Roblox runtime (PlaceId + LocalPlayer.UserId)
   // Step 2 with ?t=<hmac>&p=<placeId>&u=<userId> verifies signature, 25s TTL, IP & single-use nonce
   if (!hasValidHeader) {
-    const clientIp = getClientIp(req);
     const tok = (req.query && req.query.t) ? String(req.query.t).trim() : '';
     const pid = (req.query && req.query.p) ? parseInt(String(req.query.p), 10) : 0;
     const uid = (req.query && req.query.u) ? parseInt(String(req.query.u), 10) : 0;
 
     if (!tok) {
-      const signed = signHandshakeToken(script.id, clientIp);
+      const signed = signHandshakeToken(script.id);
       const step2Path = scriptIdParam
         ? `/api/script/${encodeURIComponent(script.id)}`
         : '/exhub';
@@ -1604,7 +1605,7 @@ async function serveScriptLoader(req, res, scriptIdParam) {
         'if not game or not game.PlaceId then return end',
         'if not game:IsLoaded() then game.Loaded:Wait() end',
         'local lp = game:GetService("Players").LocalPlayer',
-        'local uid = lp and lp.UserId or 0',
+        'local uid = (lp and lp.UserId and lp.UserId > 0) and lp.UserId or 1',
         `local u = "${baseUrl}${step2Path}?t=${signed}&p=" .. tostring(game.PlaceId) .. "&u=" .. tostring(uid)`,
         'local fn, err = loadstring(game:HttpGet(u, true))',
         'if fn then fn() else warn("[ExHub] Loader error:", err) end'
@@ -1613,7 +1614,7 @@ async function serveScriptLoader(req, res, scriptIdParam) {
       return res.send(bootstrapLua);
     }
 
-    if (!verifyHandshakeToken(tok, script.id, clientIp) || !pid || pid <= 0 || !uid || uid <= 0) {
+    if (!verifyHandshakeToken(tok, script.id) || !pid || pid <= 0 || !uid || uid <= 0) {
       return res.status(403).render('api-404', {
         scriptId: script.id,
         loaderSnippet,
